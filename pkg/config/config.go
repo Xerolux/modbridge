@@ -254,8 +254,8 @@ func (m *Manager) Load() error {
 // returns EBUSY (or EXDEV when the temp file and the target end up on
 // different filesystems). Falling back to an in-place write keeps the UI
 // working there; it gives up atomicity, which is the lesser problem.
-func (m *Manager) writeConfigFile() error {
-	data, err := json.MarshalIndent(m.cfg, "", "  ")
+func (m *Manager) writeConfigFile(cfg Config) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -323,7 +323,7 @@ func (m *Manager) Save() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	return m.writeConfigFile()
+	return m.writeConfigFile(m.cfg)
 }
 
 func (m *Manager) Get() Config {
@@ -399,11 +399,15 @@ func (m *Manager) Update(fn func(*Config) error) error {
 		}
 	}
 
+	// Persist the candidate before swapping it into memory: a failed write
+	// must leave the previously active config live, not the rejected one.
+	if err := m.writeConfigFile(newCfg); err != nil {
+		return err
+	}
+
 	m.previous = &prev
 	m.cfg = newCfg
-
-	// Save to disk immediately
-	return m.writeConfigFile()
+	return nil
 }
 
 // CanRollback reports whether a previous config snapshot is available.
@@ -424,10 +428,13 @@ func (m *Manager) Rollback() error {
 	}
 
 	restored := m.deepCopyConfig(*m.previous)
+	if err := m.writeConfigFile(restored); err != nil {
+		return err
+	}
+
 	m.previous = nil // consume the snapshot
 	m.cfg = restored
-
-	return m.writeConfigFile()
+	return nil
 }
 
 // Validate validates the current configuration

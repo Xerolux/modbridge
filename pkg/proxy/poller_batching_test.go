@@ -68,6 +68,64 @@ func TestPlanBatchesKeepsIncompatibleRequestsApart(t *testing.T) {
 	}
 }
 
+// TestPlanBatchesIncludesCoilAndDiscreteInputs guards against silently dropping
+// tracked requests: coils and discrete inputs are cacheable and tracked, but
+// cannot be merged with register reads, so they must come back as groups of one
+// rather than vanish.
+func TestPlanBatchesIncludesCoilAndDiscreteInputs(t *testing.T) {
+	requests := []dueRequest{
+		trackedFor(t, 1, modbus.FuncReadCoils, 10, 8),
+		trackedFor(t, 1, modbus.FuncReadDiscreteInputs, 20, 4),
+		trackedFor(t, 1, modbus.FuncReadHoldingRegisters, 100, 2),
+		trackedFor(t, 1, modbus.FuncReadHoldingRegisters, 102, 2),
+	}
+
+	var served int
+	for _, group := range planBatches(requests, 16) {
+		served += len(group.members)
+	}
+	if served != 4 {
+		t.Fatalf("planBatches served %d of 4 tracked requests; coil or discrete-input reads were dropped", served)
+	}
+}
+
+// TestPlanBatchesCombinesRangesEndingAtTopOfAddressSpace covers the end-of-range
+// arithmetic: two adjacent ranges reaching register 65535 must merge into one
+// read that covers both, with the combined span computed without uint16 wrap.
+func TestPlanBatchesCombinesRangesEndingAtTopOfAddressSpace(t *testing.T) {
+	first := trackedFor(t, 1, modbus.FuncReadHoldingRegisters, 65530, 4)
+	second := trackedFor(t, 1, modbus.FuncReadHoldingRegisters, 65534, 2) // ends at register 65535
+
+	groups := planBatches([]dueRequest{first, second}, 16)
+	if len(groups) != 1 || len(groups[0].members) != 2 {
+		t.Fatalf("expected one combined read serving both requests, got %d groups", len(groups))
+	}
+	if groups[0].base != 65530 || groups[0].quantity != 6 {
+		t.Fatalf("combined read covers %d..%d, want 65530..65535", groups[0].base, groups[0].base+groups[0].quantity)
+	}
+
+	payload := make([]byte, 12)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+	combined, err := modbus.CreateReadResponse(0, 1, modbus.FuncReadHoldingRegisters, payload)
+	if err != nil {
+		t.Fatalf("building the combined response failed: %v", err)
+	}
+	parts, err := splitBatchResponse(groups[0], combined)
+	if err != nil {
+		t.Fatalf("splitting the combined answer failed: %v", err)
+	}
+	firstData, err := modbus.ParseReadResponse(parts[first.key])
+	if err != nil || len(firstData) != 8 {
+		t.Errorf("first request got %d data bytes (err %v), want 8", len(firstData), err)
+	}
+	secondData, err := modbus.ParseReadResponse(parts[second.key])
+	if err != nil || len(secondData) != 4 {
+		t.Errorf("second request got %d data bytes (err %v), want 4", len(secondData), err)
+	}
+}
+
 // TestSplitBatchResponseRoutesEachRange verifies every original request gets
 // exactly its own registers back out of the combined answer.
 func TestSplitBatchResponseRoutesEachRange(t *testing.T) {
@@ -147,6 +205,7 @@ func TestPollerBatchesRefreshes(t *testing.T) {
 			stored[key]++
 			mu.Unlock()
 		},
+		nil,
 		nil,
 		nil,
 	)

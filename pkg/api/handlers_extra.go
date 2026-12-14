@@ -100,10 +100,14 @@ func (s *Server) handleConfigRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Restart all proxies with the restored configuration.
+	// Rebuild the running set from the restored configuration. StopAll +
+	// Initialize would leave proxies the restored config no longer contains
+	// running as ghosts; Reload replaces the whole set.
 	if s.mgr != nil {
-		s.mgr.StopAll()
-		s.mgr.Initialize()
+		if err := s.mgr.Reload(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -154,15 +158,39 @@ func (s *Server) handleConfigImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Stop all existing proxies before re-initializing with new config
+	// Replace the running set with the imported config. StopAll + Initialize
+	// would leave proxies omitted from the import running as ghosts; Reload
+	// drops them because it swaps the whole instance map.
 	if s.mgr != nil {
-		s.mgr.StopAll()
-		s.mgr.Initialize()
+		if err := s.mgr.Reload(); err != nil {
+			if s.auditor != nil {
+				s.auditor.LogConfigChange("config.imported", session.UserID, session.Username, err.Error(), ip, ua, false)
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	if s.auditor != nil {
 		s.auditor.LogConfigChange("config.imported", session.UserID, session.Username, "", ip, ua, true)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// validLogLevels is the allowlist of levels the running logger actually
+// supports. Values outside it would fall into the logger's default case and
+// silently raise the minimum level to ERROR, suppressing INFO and WARN.
+var validLogLevels = map[string]logger.LogLevel{
+	"DEBUG": logger.DEBUG,
+	"INFO":  logger.INFO,
+	"WARN":  logger.WARN,
+	"ERROR": logger.ERROR,
+}
+
+// normalizeLogLevel trims and upper-cases a requested log level and returns
+// the canonical LogLevel, or "" when the value is not in the allowlist.
+func normalizeLogLevel(raw string) logger.LogLevel {
+	level := validLogLevels[strings.ToUpper(strings.TrimSpace(raw))]
+	return level
 }
 
 func (s *Server) handleSystemConfig(w http.ResponseWriter, r *http.Request) {
@@ -175,9 +203,11 @@ func (s *Server) handleSystemConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if s.requirePermission(w, r, permission) == nil {
+	session := s.requirePermission(w, r, permission)
+	if session == nil {
 		return
 	}
+	ip, ua := requestMeta(r)
 
 	if r.Method == http.MethodGet {
 		cfg := s.cfgMgr.Get()
@@ -196,8 +226,21 @@ func (s *Server) handleSystemConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Validate the log level before anything is persisted: an empty or
+		// lowercase value must not reach SetLogLevel, where it would fall into
+		// the default case of levelPriority and silence INFO/WARN.
+		logLevel := normalizeLogLevel(req.LogLevel)
+		if logLevel == "" {
+			if s.auditor != nil {
+				s.auditor.LogConfigChange("config.updated", session.UserID, session.Username,
+					fmt.Sprintf("invalid log_level %q", req.LogLevel), ip, ua, false)
+			}
+			http.Error(w, fmt.Sprintf("invalid log_level %q: must be one of DEBUG, INFO, WARN, ERROR", req.LogLevel), http.StatusBadRequest)
+			return
+		}
+
 		err := s.cfgMgr.Update(func(c *config.Config) error {
-			c.LogLevel = req.LogLevel
+			c.LogLevel = string(logLevel)
 			c.LogMaxSize = req.LogMaxSize
 			c.LogMaxFiles = req.LogMaxFiles
 			c.LogMaxAgeDays = req.LogMaxAgeDays
@@ -248,7 +291,12 @@ func (s *Server) handleSystemConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Apply log level change immediately to the running logger
-		s.log.SetLogLevel(logger.LogLevel(req.LogLevel))
+		s.log.SetLogLevel(logLevel)
+
+		if s.auditor != nil {
+			s.auditor.LogConfigChange("config.updated", session.UserID, session.Username,
+				fmt.Sprintf("log_level=%s", logLevel), ip, ua, true)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		s.writeJSON(w, map[string]string{"status": "ok"})

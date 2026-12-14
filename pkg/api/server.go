@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/pprof"
@@ -94,26 +95,14 @@ func (s *Server) requirePermission(w http.ResponseWriter, r *http.Request, permi
 var auditTrustedProxies = middleware.TrustedProxiesFromEnv()
 
 // requestMeta extracts the actor identity (IP, User-Agent) from a request for
-// audit logging. X-Forwarded-For is only believed when the peer is a configured
-// trusted proxy; otherwise the host portion of RemoteAddr is used, so a client
-// cannot forge the address recorded in the audit log.
+// audit logging. Attribution follows middleware.ClientIPFromRequest:
+// X-Forwarded-For is only believed when the peer is a configured trusted
+// proxy, untrusted hops are skipped right-to-left, and in Home Assistant
+// add-on mode the Supervisor-provided ingress identity is recorded so every
+// ingress user is not attributed to the proxy address.
 func requestMeta(r *http.Request) (ip, userAgent string) {
 	userAgent = r.UserAgent()
-	ip = r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		ip = host
-	}
-	if !middleware.IsTrustedProxy(auditTrustedProxies, r.RemoteAddr) {
-		return
-	}
-	if h := r.Header.Get("X-Forwarded-For"); h != "" {
-		if idx := strings.Index(h, ","); idx > 0 {
-			ip = strings.TrimSpace(h[:idx])
-		} else {
-			ip = strings.TrimSpace(h)
-		}
-	}
-	return
+	return middleware.ClientIPFromRequest(auditTrustedProxies, r), userAgent
 }
 
 // checkPortAvailable checks if a port is available for binding
@@ -152,6 +141,12 @@ type Server struct {
 
 	restartSignal chan struct{}
 	restartOnce   sync.Once
+
+	// SSE stream tuning. Both handlers heartbeat every streamHeartbeatInterval
+	// and close after streamIdleTimeout without data events; tests shorten
+	// them to keep runtime reasonable.
+	streamHeartbeatInterval time.Duration
+	streamIdleTimeout       time.Duration
 }
 
 // RestartSignal returns a channel that is closed when the server should
@@ -205,7 +200,7 @@ func NewServer(cfg *config.Manager, mgr *manager.Manager, a *auth.Authenticator,
 	// Initialize middlewares
 	corsMW := middleware.NewCORSMiddleware(corsAllowedOrigins)
 	secMW := middleware.NewSecurityMiddleware()
-	rateLimiter := middleware.NewRateLimiter(60, 100)
+	rateLimiter := newRateLimiterFromConfig(cfg, l)
 	// bcrypt cost 14 makes every login attempt expensive, so the login chain is
 	// limited far more tightly than the general API to avoid a CPU DoS.
 	loginRateLimiter := middleware.NewRateLimiter(1, 5)
@@ -223,20 +218,22 @@ func NewServer(cfg *config.Manager, mgr *manager.Manager, a *auth.Authenticator,
 	}
 
 	srv := &Server{
-		cfgMgr:           cfg,
-		mgr:              mgr,
-		auth:             a,
-		log:              l,
-		cors:             corsMW,
-		security:         secMW,
-		rateLimiter:      rateLimiter,
-		loginRateLimiter: loginRateLimiter,
-		csrf:             csrfMW,
-		validator:        validator,
-		metrics:          metrics.NewMetrics(),
-		userMgr:          userMgr,
-		auditor:          auditorInstance,
-		restartSignal:    make(chan struct{}),
+		cfgMgr:                  cfg,
+		mgr:                     mgr,
+		auth:                    a,
+		log:                     l,
+		cors:                    corsMW,
+		security:                secMW,
+		rateLimiter:             rateLimiter,
+		loginRateLimiter:        loginRateLimiter,
+		csrf:                    csrfMW,
+		validator:               validator,
+		metrics:                 metrics.NewMetrics(),
+		userMgr:                 userMgr,
+		auditor:                 auditorInstance,
+		restartSignal:           make(chan struct{}),
+		streamHeartbeatInterval: 15 * time.Second,
+		streamIdleTimeout:       30 * time.Minute,
 		updater: updater.New("Xerolux/modbridge", updater.BuildInfo{
 			Version:   version,
 			BuildTime: buildTime,
@@ -248,6 +245,37 @@ func NewServer(cfg *config.Manager, mgr *manager.Manager, a *auth.Authenticator,
 
 	srv.wireDiagnostics()
 	return srv
+}
+
+// newRateLimiterFromConfig builds the general API rate limiter from the
+// configuration instead of hardcoded values. rate_limit.enabled=false returns
+// an unlimited limiter so the middleware chain stays wired; zero or negative
+// rates fall back to the historical defaults of 60 requests per minute with a
+// burst of 100.
+func newRateLimiterFromConfig(cfg *config.Manager, l *logger.Logger) *middleware.RateLimiter {
+	logSetting := func(msg string) {
+		if l != nil {
+			l.Info("SYSTEM", msg)
+		}
+	}
+	if cfg == nil {
+		return middleware.NewRateLimiter(60, 100)
+	}
+	c := cfg.Get()
+	if !c.RateLimitEnabled {
+		logSetting("API rate limiting disabled by configuration (restart-applied)")
+		return middleware.NewUnlimitedRateLimiter()
+	}
+	requests := c.RateLimitRequests
+	if requests <= 0 {
+		requests = 60
+	}
+	burst := c.RateLimitBurst
+	if burst <= 0 {
+		burst = 100
+	}
+	logSetting(fmt.Sprintf("API rate limiting active: %d requests/min, burst %d (restart-applied)", requests, burst))
+	return middleware.NewRateLimiter(requests, burst)
 }
 
 func buildCSRFSecret() (string, error) {
@@ -776,7 +804,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		// Capture identity BEFORE invalidating, so the audit log still resolves.
 		if session := s.auth.GetSession(c.Value); session != nil {
 			if s.auditor != nil {
-				s.auditor.LogLogout(session.UserID, session.Username, r.RemoteAddr, r.UserAgent())
+				ip, ua := requestMeta(r)
+				s.auditor.LogLogout(session.UserID, session.Username, ip, ua)
 			}
 		}
 		s.auth.InvalidateSession(c.Value)
@@ -1068,6 +1097,29 @@ func (s *Server) requirePermissionForUserRoute(w http.ResponseWriter, r *http.Re
 	return session, true
 }
 
+// streamSessionValid re-checks the caller's session and permission for a
+// long-lived SSE stream without writing an HTTP error — the SSE headers are
+// already on the wire when this runs. A logged-out, disabled, deleted or
+// demoted user no longer holds a valid session, so the stream ends on the
+// next heartbeat instead of streaming indefinitely.
+func (s *Server) streamSessionValid(r *http.Request, permission rbac.Permission) bool {
+	if s.auth == nil {
+		return false
+	}
+	cookie, err := r.Cookie("session_token")
+	if err != nil {
+		return false
+	}
+	if !s.auth.ValidateSession(cookie.Value) {
+		return false
+	}
+	session := s.auth.GetSession(cookie.Value)
+	if session == nil {
+		return false
+	}
+	return rbac.HasPermission(rbac.Role(session.Role), permission)
+}
+
 // handleProxiesStream streams proxy updates via SSE
 func (s *Server) handleProxiesStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -1102,9 +1154,11 @@ func (s *Server) handleProxiesStream(w http.ResponseWriter, r *http.Request) {
 	ch := s.mgr.GetProxyEventsSubscription()
 	defer s.mgr.UnsubscribeProxyEvents(ch)
 
-	timeout := time.NewTimer(30 * time.Minute)
+	// Idle timeout: the timer is reset by data events only. Heartbeats keep
+	// the connection alive in the meantime but must not postpone the timeout.
+	timeout := time.NewTimer(s.streamIdleTimeout)
 	defer timeout.Stop()
-	heartbeat := time.NewTicker(15 * time.Second)
+	heartbeat := time.NewTicker(s.streamHeartbeatInterval)
 	defer heartbeat.Stop()
 
 	for {
@@ -1112,11 +1166,13 @@ func (s *Server) handleProxiesStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !s.streamSessionValid(r, rbac.PermProxyView) {
+				return
+			}
 			if err := writeSSEHeartbeat(w); err != nil {
 				return
 			}
 			flusher.Flush()
-			timeout.Reset(30 * time.Minute)
 		case <-timeout.C:
 			s.log.Info("SSE stream timeout, closing connection", "")
 			return
@@ -1133,7 +1189,7 @@ func (s *Server) handleProxiesStream(w http.ResponseWriter, r *http.Request) {
 				return // Client disconnected
 			}
 			flusher.Flush()
-			timeout.Reset(30 * time.Minute)
+			timeout.Reset(s.streamIdleTimeout)
 		}
 	}
 }
@@ -1298,6 +1354,11 @@ func (s *Server) writeCalibrationRefusal(w http.ResponseWriter, status int, code
 	}
 }
 
+// calibrateWriteBudget matches the 5-minute calibration context: a run can
+// outlast the server-wide 60 s WriteTimeout, which would tear down the
+// connection right when the JSON report is written.
+const calibrateWriteBudget = 5 * time.Minute
+
 // handleProxyCalibrate measures what a target device tolerates and reports the
 // result. It changes nothing: applying the recommendation stays a deliberate
 // act by whoever reads it.
@@ -1310,6 +1371,13 @@ func (s *Server) handleProxyCalibrate(w http.ResponseWriter, r *http.Request) {
 	session := s.requirePermission(w, r, rbac.PermProxyEdit)
 	if session == nil {
 		return
+	}
+
+	// The run happens synchronously inside this handler, so the server-wide
+	// WriteTimeout would kill the connection before the report is written.
+	// Extend the deadline for this connection to the run's own budget.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(calibrateWriteBudget)); err != nil {
+		s.log.Warn("API", fmt.Sprintf("Could not extend calibration write deadline: %v", err))
 	}
 
 	var req struct {
@@ -1429,13 +1497,20 @@ func (s *Server) handleProxyControl(w http.ResponseWriter, r *http.Request) {
 		if len(req.IDs) > 0 {
 			err = s.mgr.StartProxies(req.IDs)
 		} else {
-			s.mgr.StartAll()
+			// Persist Enabled=true per proxy (like the single-proxy start)
+			// so the health monitor and a later stop_all/start_all round
+			// trip see a consistent state. StartAll() would start the
+			// instances without recording that they should run.
+			err = s.mgr.StartProxies(allProxyIDs(s.mgr.GetProxies()))
 		}
 	case "stop_all":
 		if len(req.IDs) > 0 {
 			err = s.mgr.StopProxies(req.IDs)
 		} else {
-			s.mgr.StopAll()
+			// StopAll() alone leaves Enabled=true, so the health monitor
+			// restarts every proxy within ~30 s. Persist Enabled=false the
+			// way a single-proxy stop does.
+			err = s.mgr.StopAllPersist()
 		}
 	case "restart_all":
 		if len(req.IDs) > 0 {
@@ -1445,6 +1520,8 @@ func (s *Server) handleProxyControl(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(100 * time.Millisecond)
 			err = s.mgr.StartProxies(req.IDs)
 		} else {
+			// Deliberately non-persisting: the proxies come right back, so
+			// their stored Enabled flag must not change.
 			s.mgr.StopAll()
 			time.Sleep(100 * time.Millisecond)
 			s.mgr.StartAll()
@@ -1502,14 +1579,50 @@ func isBulkAction(action string) bool {
 	return false
 }
 
+// allProxyIDs lists the IDs of every proxy instance known to the manager, so
+// bulk actions can go through the per-proxy manager methods that persist the
+// enabled state.
+func allProxyIDs(proxies []map[string]interface{}) []string {
+	ids := make([]string, 0, len(proxies))
+	for _, p := range proxies {
+		if id, ok := p["id"].(string); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if s.requirePermission(w, r, rbac.PermLogsView) == nil {
 		return
 	}
-	logs := s.log.GetRecent(100)
+
+	var logs []logger.LogEntry
+	if proxyID := strings.TrimSpace(r.URL.Query().Get("proxy_id")); proxyID != "" {
+		logs = filterRecentLogsByProxy(s.log.GetRecent(math.MaxInt32), proxyID, 100)
+	} else {
+		logs = s.log.GetRecent(100)
+	}
 	if err := json.NewEncoder(w).Encode(logs); err != nil {
 		s.log.Error("API", fmt.Sprintf("Failed to encode logs response: %v", err))
 	}
+}
+
+// filterRecentLogsByProxy returns the up to `limit` most recent entries for
+// proxyID. The entries are oldest-first, so the newest matching ones are kept.
+// Filtering happens before the limit is applied: cutting GetRecent(100) first
+// would drop matching entries that fall outside the newest 100 mixed entries.
+func filterRecentLogsByProxy(entries []logger.LogEntry, proxyID string, limit int) []logger.LogEntry {
+	out := []logger.LogEntry{}
+	for _, entry := range entries {
+		if entry.ProxyID == proxyID {
+			out = append(out, entry)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
 }
 
 func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
@@ -1543,9 +1656,11 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 	ch := s.log.Subscribe()
 	defer s.log.Unsubscribe(ch)
 
-	timeout := time.NewTimer(30 * time.Minute)
+	// Idle timeout: the timer is reset by data events only. Heartbeats keep
+	// the connection alive in the meantime but must not postpone the timeout.
+	timeout := time.NewTimer(s.streamIdleTimeout)
 	defer timeout.Stop()
-	heartbeat := time.NewTicker(15 * time.Second)
+	heartbeat := time.NewTicker(s.streamHeartbeatInterval)
 	defer heartbeat.Stop()
 
 	for {
@@ -1553,11 +1668,13 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
+			if !s.streamSessionValid(r, rbac.PermLogsView) {
+				return
+			}
 			if err := writeSSEHeartbeat(w); err != nil {
 				return
 			}
 			flusher.Flush()
-			timeout.Reset(30 * time.Minute)
 		case <-timeout.C:
 			return
 		case entry, ok := <-ch:
@@ -1573,7 +1690,7 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 				return // Client disconnected
 			}
 			flusher.Flush()
-			timeout.Reset(30 * time.Minute)
+			timeout.Reset(s.streamIdleTimeout)
 		}
 	}
 }

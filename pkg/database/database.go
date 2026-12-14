@@ -122,9 +122,10 @@ func (db *DB) initSchema() error {
 		FOREIGN KEY (device_ip) REFERENCES devices(ip) ON DELETE CASCADE
 	);
 
-	CREATE INDEX IF NOT EXISTS idx_connection_history_device ON connection_history(device_ip);
-	CREATE INDEX IF NOT EXISTS idx_connection_history_time ON connection_history(connected_at);
-	CREATE INDEX IF NOT EXISTS idx_devices_proxy ON devices(proxy_id);
+		CREATE INDEX IF NOT EXISTS idx_connection_history_device ON connection_history(device_ip);
+		CREATE INDEX IF NOT EXISTS idx_connection_history_time ON connection_history(connected_at);
+		CREATE INDEX IF NOT EXISTS idx_connection_history_proxy_time ON connection_history(proxy_id, connected_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_devices_proxy ON devices(proxy_id);
 
 	-- Trigger to update updated_at on devices table
 	CREATE TRIGGER IF NOT EXISTS update_devices_timestamp

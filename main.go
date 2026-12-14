@@ -14,11 +14,14 @@ import (
 	"modbridge/pkg/logger"
 	"modbridge/pkg/manager"
 	"modbridge/pkg/middleware"
+	"modbridge/pkg/proxy"
 	"modbridge/pkg/users"
+	"net"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +33,97 @@ var (
 	// BuildTime holds the timestamp when the application was built
 	BuildTime = "unknown"
 )
+
+// ipBanDuration is how long a configured blacklist entry stays banned. The
+// entries are seeded once at startup, so they must effectively never expire.
+const ipBanDuration = 87600 * time.Hour // 10 years
+
+// newIPAccessControl builds the IP allow/deny filter from the configuration.
+// Only enabled lists are applied. It returns nil when neither the whitelist
+// nor the blacklist is enabled, and in Home Assistant add-on mode: every
+// request there arrives from the Supervisor's ingress proxy, so filtering on
+// peer addresses could only lock every user out.
+func newIPAccessControl(cfg config.Config) *middleware.IPAccessControl {
+	if !cfg.IPWhitelistEnabled && !cfg.IPBlacklistEnabled {
+		return nil
+	}
+	if os.Getenv("MODBRIDGE_HA_INGRESS") == "1" {
+		return nil
+	}
+	ipCfg := middleware.IPAccessConfig{
+		EnableCheck: true,
+		BanDuration: ipBanDuration,
+	}
+	if cfg.IPWhitelistEnabled {
+		ipCfg.Whitelist = cfg.IPWhitelist
+	}
+	if cfg.IPBlacklistEnabled {
+		ipCfg.Blacklist = cfg.IPBlacklist
+	}
+	return middleware.NewIPAccessControl(ipCfg)
+}
+
+// withIPAccess wraps the router with the IP access filter while keeping
+// /api/health reachable: external monitors and container health checks must
+// not be locked out by an IP filter. Requests arriving through a trusted
+// reverse proxy (MODBRIDGE_TRUSTED_PROXIES) are judged by the forwarded client
+// address instead of the proxy's own address, and loopback peers are never
+// filtered so a local administrator can always reach the UI to correct the
+// lists. The application keeps seeing the original request.
+func withIPAccess(next http.Handler, ctl *middleware.IPAccessControl) http.Handler {
+	if ctl == nil {
+		return next
+	}
+	trusted := middleware.TrustedProxiesFromEnv()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		filtered := r
+		if middleware.IsTrustedProxy(trusted, r.RemoteAddr) {
+			filtered = r.Clone(r.Context())
+			filtered.RemoteAddr = net.JoinHostPort(middleware.ClientIPFromRequest(trusted, r), "0")
+		} else if isLoopbackPeer(r.RemoteAddr) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		// The filter decides on the request carrying the effective address,
+		// while the application is served the original request.
+		ctl.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			next.ServeHTTP(w, r)
+		})).ServeHTTP(w, filtered)
+	})
+}
+
+// isLoopbackPeer reports whether addr (a host:port address) is loopback.
+func isLoopbackPeer(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// applyGlobalConnectionLimit wires cfg.MaxConnections into the proxy
+// package's process-wide connection limiter. MODBRIDGE_MAX_CONNECTIONS wins
+// over config.json, mirroring the other environment overrides. A value of 0
+// or less keeps the built-in default.
+func applyGlobalConnectionLimit(cfg config.Config) {
+	max := int64(cfg.MaxConnections)
+	if env := os.Getenv("MODBRIDGE_MAX_CONNECTIONS"); env != "" {
+		if n, err := strconv.ParseInt(env, 10, 64); err == nil && n > 0 {
+			max = n
+		} else {
+			log.Printf("Warning: ignoring invalid MODBRIDGE_MAX_CONNECTIONS %q", env)
+		}
+	}
+	if max <= 0 {
+		return
+	}
+	proxy.SetGlobalMaxConnections(max)
+}
 
 // bootstrapUsers ensures a usable admin account exists in multi-user mode.
 //   - Fresh install (no users, no prior AdminPassHash): creates an admin with a
@@ -244,6 +338,11 @@ func main() {
 	mgr := manager.NewManager(cfgMgr, l, db)
 	mgr.Initialize()
 
+	// Restart-applied settings: the UI tells users these need a restart, so
+	// they are read once here. Log which of them are active.
+	applyGlobalConnectionLimit(logCfg)
+	l.Info("SYSTEM", fmt.Sprintf("Global connection limit: %d", proxy.GetGlobalMaxConnections()))
+
 	// 4. Auth
 	authenticator := auth.NewAuthenticator()
 	authCtx, authCancel := context.WithCancel(context.Background())
@@ -304,7 +403,23 @@ func main() {
 	}
 
 	handler := http.Handler(mux)
+	// ip_access_whitelist_enabled / ip_access_blacklist_enabled from
+	// config.json only take effect when the filter is actually wired into the
+	// chain. /api/health stays reachable for monitors either way.
+	startCfg := cfgMgr.Get()
 	haIngress := os.Getenv("MODBRIDGE_HA_INGRESS") == "1"
+	ipCtl := newIPAccessControl(startCfg)
+	handler = withIPAccess(handler, ipCtl)
+	if ipCtl != nil {
+		if startCfg.IPWhitelistEnabled {
+			l.Info("SYSTEM", fmt.Sprintf("IP whitelist active: %d entr(ies) allowed, all others denied (restart-applied)", len(startCfg.IPWhitelist)))
+		}
+		if startCfg.IPBlacklistEnabled {
+			l.Info("SYSTEM", fmt.Sprintf("IP blacklist active: %d entr(ies) denied (restart-applied)", len(startCfg.IPBlacklist)))
+		}
+	} else if haIngress && (startCfg.IPWhitelistEnabled || startCfg.IPBlacklistEnabled) {
+		l.Info("SYSTEM", "IP whitelist/blacklist not applied: Home Assistant ingress proxies every request, access is governed by the add-on panel")
+	}
 	if haIngress {
 		handler = middleware.RequireHAIngress(handler)
 	}

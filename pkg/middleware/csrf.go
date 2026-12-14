@@ -16,9 +16,17 @@ import (
 	"time"
 )
 
+// maxCSRFEntries limits the number of tracked sessions to prevent unbounded
+// memory growth, mirroring RateLimiter.maxClients.
+const maxCSRFEntries = 10000
+
 type csrfEntry struct {
 	token     string
 	createdAt time.Time
+	// usedAt is a logical clock: it is bumped to a fresh sequence number on
+	// every insert and every confirmed use. Ordering entries by it identifies
+	// the least recently used one without depending on wall-clock resolution.
+	usedAt uint64
 }
 
 // CSRFMiddleware provides CSRF protection using double-submit cookie pattern
@@ -27,6 +35,7 @@ type CSRFMiddleware struct {
 	csrfTokens map[string]csrfEntry
 	secret     []byte
 	maxAge     time.Duration
+	nextUsedAt uint64
 	stop       chan struct{}
 	wg         sync.WaitGroup
 }
@@ -58,6 +67,8 @@ func (m *CSRFMiddleware) GenerateToken(sessionID string) string {
 	defer m.mu.Unlock()
 
 	if entry, ok := m.csrfTokens[sessionID]; ok && time.Since(entry.createdAt) <= m.maxAge {
+		entry.usedAt = m.nextUsedAtLocked()
+		m.csrfTokens[sessionID] = entry
 		return entry.token
 	}
 
@@ -71,11 +82,44 @@ func (m *CSRFMiddleware) GenerateToken(sessionID string) string {
 	if token == "" {
 		return ""
 	}
+
+	// Bound the map before inserting: evicting the least recently used entry
+	// keeps a flood of new sessions from growing memory without limit while
+	// sparing every session that is actively making requests.
+	if len(m.csrfTokens) >= maxCSRFEntries {
+		m.evictOldestLocked()
+	}
+
 	m.csrfTokens[sessionID] = csrfEntry{
 		token:     token,
 		createdAt: time.Now(),
+		usedAt:    m.nextUsedAtLocked(),
 	}
 	return token
+}
+
+// nextUsedAtLocked returns the next value of the logical recency clock.
+// Callers must hold m.mu.
+func (m *CSRFMiddleware) nextUsedAtLocked() uint64 {
+	m.nextUsedAt++
+	return m.nextUsedAt
+}
+
+// evictOldestLocked removes the least recently used session token. Callers
+// must hold m.mu. Evicting one entry keeps the map bounded without locking
+// out every new session once the capacity is reached.
+func (m *CSRFMiddleware) evictOldestLocked() {
+	var oldestID string
+	var oldest uint64
+	for id, entry := range m.csrfTokens {
+		if oldestID == "" || entry.usedAt < oldest {
+			oldestID = id
+			oldest = entry.usedAt
+		}
+	}
+	if oldestID != "" {
+		delete(m.csrfTokens, oldestID)
+	}
 }
 
 // deriveToken derives a token from the configured secret, the session ID and a
@@ -118,7 +162,15 @@ func (m *CSRFMiddleware) ValidateToken(sessionID, token string) bool {
 		return false
 	}
 
-	return subtle.ConstantTimeCompare([]byte(entry.token), []byte(token)) == 1
+	if subtle.ConstantTimeCompare([]byte(entry.token), []byte(token)) != 1 {
+		return false
+	}
+
+	// A successful validation means the session is actively making requests;
+	// refreshing its recency marks it for the eviction in GenerateToken.
+	entry.usedAt = m.nextUsedAtLocked()
+	m.csrfTokens[sessionID] = entry
+	return true
 }
 
 // Middleware returns a CSRF protection middleware

@@ -468,8 +468,10 @@ func (o *Optimizer) splitGroup(requests []*Request) [][]*Request {
 			canAdd = false
 		}
 
-		// Check address gap
-		if o.config.MaxAddressGap > 0 && (req.Address-(lastReq.Address+lastReq.Quantity) > o.config.MaxAddressGap) {
+		// Check address gap. Computed in int: overlapping ranges make the
+		// uint16 subtraction underflow, which looked like a gap far beyond the
+		// limit and split requests that fit in one batch.
+		if o.config.MaxAddressGap > 0 && int(req.Address)-(int(lastReq.Address)+int(lastReq.Quantity)) > int(o.config.MaxAddressGap) {
 			canAdd = false
 		}
 

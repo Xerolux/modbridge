@@ -36,6 +36,12 @@ type RegisterPoller struct {
 
 	refresh func(req []byte) ([]byte, error)
 	store   func(key uint64, unitID uint8, resp []byte)
+	// storeFresh is the atomic variant of store: it checks the unit's
+	// invalidation generation and writes the entry under one cache lock, so an
+	// invalidation landing between the check and the store cannot be undone by
+	// a stale pre-write answer. When set it takes precedence over the separate
+	// generationOf check below.
+	storeFresh func(gen uint64, key uint64, unitID uint8, resp []byte) bool
 	// generationOf supplies a per-unit invalidation generation (the response
 	// cache's). When set, a refresh captures it before the read goes out and
 	// the answer is only stored if no write invalidated the unit in between.
@@ -71,16 +77,18 @@ type trackedRequest struct {
 
 // NewRegisterPoller creates a poller. refresh performs one request against the
 // target (normally the proxy's forward path, so pacing, retries and the
-// connection cap all apply); store writes a successful response to the cache.
-// defaultMaxAddressGap is how far apart two ranges may sit and still be worth
-// reading as one. Registers between them are read needlessly, which is cheaper
-// than a second round trip on the devices this exists for, but only up to a
-// point.
+// connection cap all apply); store writes a successful response to the cache,
+// or storeFresh does so while atomically refusing answers a concurrent write
+// has already invalidated. defaultMaxAddressGap is how far apart two ranges may
+// sit and still be worth reading as one. Registers between them are read
+// needlessly, which is cheaper than a second round trip on the devices this
+// exists for, but only up to a point.
 const defaultMaxAddressGap = 16
 
 func NewRegisterPoller(interval, idleAfter time.Duration, maxEntries int,
 	refresh func(req []byte) ([]byte, error),
 	store func(key uint64, unitID uint8, resp []byte),
+	storeFresh func(gen uint64, key uint64, unitID uint8, resp []byte) bool,
 	generationOf func(unitID uint8) uint64,
 	logf func(msg string),
 ) *RegisterPoller {
@@ -98,6 +106,7 @@ func NewRegisterPoller(interval, idleAfter time.Duration, maxEntries int,
 		maxEntries:    maxEntries,
 		refresh:       refresh,
 		store:         store,
+		storeFresh:    storeFresh,
 		generationOf:  generationOf,
 		logf:          logf,
 	}
@@ -322,8 +331,15 @@ func (rp *RegisterPoller) unitGeneration(unitID uint8) uint64 {
 
 // storeIfFresh stores a refreshed response unless the unit was invalidated
 // while the read was in flight — the answer would re-cache the pre-write value
-// the invalidation just removed.
+// the invalidation just removed. With a storeFresh source wired, check and
+// store happen under one cache lock; the separate generationOf check cannot
+// offer that, because an invalidation between its check and the store call
+// would be overwritten.
 func (rp *RegisterPoller) storeIfFresh(gen uint64, key uint64, unitID uint8, resp []byte) {
+	if rp.storeFresh != nil {
+		rp.storeFresh(gen, key, unitID, resp)
+		return
+	}
 	if rp.generationOf != nil && rp.generationOf(unitID) != gen {
 		return
 	}

@@ -122,12 +122,16 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 		deadline, _ = ctx.Deadline()
 	}
 
-	timeout := time.Until(deadline)
-	if timeout < 0 {
-		timeout = 0
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	// The timer is created lazily: the fast paths below answer from the pool
+	// without waiting, and starting a timer for them only to stop it again
+	// costs an allocation on every request. ctx already carries the same
+	// deadline.
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for {
 		select {
@@ -192,6 +196,14 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			}, nil
 		}
 		p.mu.Unlock()
+
+		if timer == nil {
+			timeout := time.Until(deadline)
+			if timeout < 0 {
+				timeout = 0
+			}
+			timer = time.NewTimer(timeout)
+		}
 
 		select {
 		case <-ctx.Done():

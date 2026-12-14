@@ -21,7 +21,16 @@ func RequireHAIngress(next http.Handler) http.Handler {
 			http.Error(w, "Home Assistant Supervisor required", http.StatusForbidden)
 			return
 		}
-		match := haIngressPath.FindStringSubmatch(r.Header.Get("X-Ingress-Path"))
+		// Home Assistant marks the ingress prefix with X-Ingress-Path, but
+		// since 2026.12 it also sends X-Forwarded-Prefix and will drop
+		// X-Ingress-Path in 2027.12. Prefer X-Ingress-Path when it is present
+		// and fall back to X-Forwarded-Prefix — never apply both, so an
+		// invalid X-Ingress-Path is still rejected.
+		path := r.Header.Get("X-Ingress-Path")
+		if path == "" {
+			path = r.Header.Get("X-Forwarded-Prefix")
+		}
+		match := haIngressPath.FindStringSubmatch(path)
 		if match == nil {
 			http.Error(w, "Invalid Home Assistant ingress path", http.StatusBadRequest)
 			return

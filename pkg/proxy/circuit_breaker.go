@@ -7,6 +7,7 @@ package proxy
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,7 +37,9 @@ type CircuitBreaker struct {
 	openCount        int64
 	halfOpenInFlight int // probes admitted in half-open state and not yet recorded
 
-	totalRequests    int64
+	// totalRequests is incremented on every AllowRequest, including the
+	// lock-free fast path for closed breakers, so it is an atomic.
+	totalRequests    atomic.Int64
 	totalFailures    int64
 	totalSuccesses   int64
 	rejectedRequests int64
@@ -88,10 +91,22 @@ func NewCircuitBreaker(config CircuitBreakerConfig) *CircuitBreaker {
 
 // AllowRequest checks if a request should be allowed
 func (cb *CircuitBreaker) AllowRequest() bool {
+	// Fast path: a closed breaker admits every request and only the counter
+	// moves, so the exclusive lock (and the queue behind it) is avoided for
+	// the healthy case. Everything that can transition state, reserve a
+	// half-open probe slot or reject takes the slow path below.
+	cb.mu.RLock()
+	if cb.state == StateClosed {
+		cb.mu.RUnlock()
+		cb.totalRequests.Add(1)
+		return true
+	}
+	cb.mu.RUnlock()
+
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
 
-	cb.totalRequests++
+	cb.totalRequests.Add(1)
 
 	effectiveTimeout := cb.adaptiveOpenTimeout()
 
@@ -208,13 +223,13 @@ func (cb *CircuitBreaker) GetMetrics() map[string]interface{} {
 		"state":             stateName,
 		"failure_count":     cb.failureCount,
 		"success_count":     cb.successCount,
-		"total_requests":    cb.totalRequests,
+		"total_requests":    cb.totalRequests.Load(),
 		"total_failures":    cb.totalFailures,
 		"total_successes":   cb.totalSuccesses,
 		"rejected_requests": cb.rejectedRequests,
 		"last_failure_time": cb.lastFailureTime,
 		"last_state_change": cb.lastStateChange,
-		"failure_rate":      safeFailureRate(cb.totalFailures, cb.totalRequests),
+		"failure_rate":      safeFailureRate(cb.totalFailures, cb.totalRequests.Load()),
 		"open_count":        cb.openCount,
 		"effective_timeout": cb.adaptiveOpenTimeout(),
 	}

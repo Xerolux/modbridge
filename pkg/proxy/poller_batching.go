@@ -49,6 +49,7 @@ func planBatches(requests []dueRequest, maxAddressGap uint16) []batchGroup {
 	// original so the answer can be routed back to its cache key.
 	byIndex := make(map[*batch.Request]dueRequest, len(requests))
 	batchRequests := make([]*batch.Request, 0, len(requests))
+	var groups []batchGroup
 	for _, req := range requests {
 		unitID, fc, ok := modbus.FrameUnitAndFunction(req.frame)
 		if !ok {
@@ -60,6 +61,10 @@ func planBatches(requests []dueRequest, maxAddressGap uint16) []batchGroup {
 		}
 		reqType, ok := batchRequestType(fc)
 		if !ok {
+			// Coils and discrete inputs cannot be merged with register reads,
+			// but they are tracked and must still be refreshed: a group of one
+			// keeps them on the caller's single execution path.
+			groups = append(groups, batchGroup{members: []dueRequest{req}})
 			continue
 		}
 
@@ -83,7 +88,6 @@ func planBatches(requests []dueRequest, maxAddressGap uint16) []batchGroup {
 		CrossTypeBatching:  false, // Holding and input registers are separate spaces
 	})
 
-	var groups []batchGroup
 	for _, planned := range optimizer.Optimize(batchRequests) {
 		if len(planned) == 0 {
 			continue
@@ -91,16 +95,18 @@ func planBatches(requests []dueRequest, maxAddressGap uint16) []batchGroup {
 		sort.Slice(planned, func(i, j int) bool { return planned[i].Address < planned[j].Address })
 
 		base := planned[0].Address
-		end := base
+		// The span is computed in int: a range ending at register 65535 wraps
+		// in uint16 and would otherwise lose its top registers.
+		end := int(base)
 		members := make([]dueRequest, 0, len(planned))
 		for _, br := range planned {
-			if reqEnd := br.Address + br.Quantity; reqEnd > end {
+			if reqEnd := int(br.Address) + int(br.Quantity); reqEnd > end {
 				end = reqEnd
 			}
 			members = append(members, byIndex[br])
 		}
 
-		span := int(end) - int(base)
+		span := end - int(base)
 		if span <= 0 || span > maxBatchRegisters || len(members) == 0 {
 			// Too wide to read in one go: fall back to individual reads rather
 			// than splitting into an arbitrary second batching scheme.

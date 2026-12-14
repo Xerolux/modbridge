@@ -28,8 +28,12 @@ type Manager struct {
 	log           *logger.Logger
 	deviceTracker *devices.Tracker
 	broadcaster   *EventBroadcaster
-	healthCancel  context.CancelFunc
-	healthWg      sync.WaitGroup
+
+	// healthMu guards the health monitor lifecycle fields below: Initialize
+	// and Reload both stop and restart the monitor and may run concurrently.
+	healthMu     sync.Mutex
+	healthCancel context.CancelFunc
+	healthWg     sync.WaitGroup
 
 	// changing counts the lifecycle operations currently in flight per proxy
 	// ID. Between a Stop() and the config or map update that follows it, a
@@ -50,6 +54,35 @@ func NewManager(cfgMgr *config.Manager, log *logger.Logger, db *database.DB) *Ma
 		changing:      make(map[string]int),
 	}
 	return m
+}
+
+// newProxyInstance builds a proxy instance from its configuration, applying
+// the optional tuning fields.
+func (m *Manager) newProxyInstance(cfg config.ProxyConfig) *proxy.ProxyInstance {
+	p := proxy.NewProxyInstance(cfg.ID, cfg.Name, cfg.ListenAddr, cfg.TargetAddr, cfg.MaxReadSize, cfg.ConnectionTimeout, cfg.ReadTimeout, cfg.MaxRetries, m.log, m.deviceTracker)
+	if cfg.Protocol != "" {
+		p.Protocol = cfg.Protocol
+	}
+	if cfg.ConnectDelayMs > 0 {
+		p.ConnectDelay = time.Duration(cfg.ConnectDelayMs) * time.Millisecond
+	}
+	if cfg.MaxTargetConns > 0 {
+		p.MaxTargetConns = cfg.MaxTargetConns
+	}
+	if cfg.MinRequestGapMs > 0 {
+		p.MinRequestGap = time.Duration(cfg.MinRequestGapMs) * time.Millisecond
+	}
+	if cfg.RequestTimeoutMs > 0 {
+		p.RequestTimeout = time.Duration(cfg.RequestTimeoutMs) * time.Millisecond
+	}
+	p.CacheEnabled = cfg.CacheEnabled
+	if cfg.CacheTTLMs > 0 {
+		p.CacheTTL = time.Duration(cfg.CacheTTLMs) * time.Millisecond
+	}
+	if cfg.PollIntervalMs > 0 {
+		p.PollInterval = time.Duration(cfg.PollIntervalMs) * time.Millisecond
+	}
+	return p
 }
 
 // beginChange marks a proxy as being reconfigured and returns the function that
@@ -90,6 +123,65 @@ func (m *Manager) Initialize() {
 	m.startHealthMonitor()
 }
 
+// Reload replaces the running set of proxies with the current config. Every
+// instance is rebuilt from the config, so proxies the config no longer
+// contains disappear and imported or rolled-back settings take effect. It
+// returns a combined error listing the proxies that failed to start.
+//
+// Use it after the config was replaced wholesale (import, rollback). For
+// single-proxy changes use AddProxy / UpdateProxy / RemoveProxy instead.
+func (m *Manager) Reload() error {
+	// Stop the monitor first so it cannot restart proxies that are about to
+	// be replaced, and bring it back once the new set is in place.
+	m.stopHealthMonitor()
+	defer m.startHealthMonitor()
+
+	cfg := m.cfgMgr.Get()
+
+	// Stop every running instance outside m.mu, like StopAll does: Stop()
+	// can block on lingering client connections.
+	m.mu.Lock()
+	var wg sync.WaitGroup
+	for _, p := range m.proxies {
+		if p.Stats.GetStatus() == "Running" {
+			wg.Add(1)
+			go func(px *proxy.ProxyInstance) {
+				defer wg.Done()
+				px.Stop()
+			}(p)
+		}
+	}
+	m.mu.Unlock()
+	wg.Wait()
+
+	// Build fresh instances from the current config outside m.mu and swap the
+	// whole map in one step: omitted IDs disappear, nothing stale survives.
+	cfgs := make(map[string]config.ProxyConfig, len(cfg.Proxies))
+	fresh := make(map[string]*proxy.ProxyInstance, len(cfg.Proxies))
+	for _, pc := range cfg.Proxies {
+		cfgs[pc.ID] = pc
+		fresh[pc.ID] = m.newProxyInstance(pc)
+	}
+
+	m.mu.Lock()
+	m.proxies = fresh
+	m.mu.Unlock()
+
+	// Start the enabled proxies without persisting — the config on disk is
+	// already the source of truth.
+	var errs []error
+	for id, pc := range cfgs {
+		if !pc.Enabled || pc.Paused {
+			continue
+		}
+		if err := fresh[id].Start(); err != nil {
+			m.log.Error(id, fmt.Sprintf("Failed to start proxy: %v", err))
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // AddProxy adds a new proxy or updates existing.
 func (m *Manager) AddProxy(cfg config.ProxyConfig, save bool) error {
 	defer m.beginChange(cfg.ID)()
@@ -103,43 +195,13 @@ func (m *Manager) AddProxy(cfg config.ProxyConfig, save bool) error {
 		old.Stop()
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	p := m.newProxyInstance(cfg)
 
-	p := proxy.NewProxyInstance(cfg.ID, cfg.Name, cfg.ListenAddr, cfg.TargetAddr, cfg.MaxReadSize, cfg.ConnectionTimeout, cfg.ReadTimeout, cfg.MaxRetries, m.log, m.deviceTracker)
-	if cfg.Protocol != "" {
-		p.Protocol = cfg.Protocol
-	}
-	if cfg.ConnectDelayMs > 0 {
-		p.ConnectDelay = time.Duration(cfg.ConnectDelayMs) * time.Millisecond
-	}
-	if cfg.MaxTargetConns > 0 {
-		p.MaxTargetConns = cfg.MaxTargetConns
-	}
-	if cfg.MinRequestGapMs > 0 {
-		p.MinRequestGap = time.Duration(cfg.MinRequestGapMs) * time.Millisecond
-	}
-	if cfg.RequestTimeoutMs > 0 {
-		p.RequestTimeout = time.Duration(cfg.RequestTimeoutMs) * time.Millisecond
-	}
-	p.CacheEnabled = cfg.CacheEnabled
-	if cfg.CacheTTLMs > 0 {
-		p.CacheTTL = time.Duration(cfg.CacheTTLMs) * time.Millisecond
-	}
-	if cfg.PollIntervalMs > 0 {
-		p.PollInterval = time.Duration(cfg.PollIntervalMs) * time.Millisecond
-	}
-	m.proxies[cfg.ID] = p
-
-	// Broadcast event
-	m.broadcaster.Broadcast(map[string]interface{}{
-		"type":      "proxy_added",
-		"timestamp": time.Now(),
-		"proxy":     m.getProxyStatusLocked(cfg.ID),
-	})
-
+	// Persist before touching the manager state: the config manager validates
+	// the new proxy and writes config.json. On failure the map must not hold
+	// the proxy, and m.mu must not be held across the disk I/O below.
 	if save {
-		return m.cfgMgr.Update(func(c *config.Config) error {
+		if err := m.cfgMgr.Update(func(c *config.Config) error {
 			// Check if exists
 			found := false
 			for i, pc := range c.Proxies {
@@ -153,8 +215,21 @@ func (m *Manager) AddProxy(cfg config.ProxyConfig, save bool) error {
 				c.Proxies = append(c.Proxies, cfg)
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
 	}
+
+	m.mu.Lock()
+	m.proxies[cfg.ID] = p
+	m.mu.Unlock()
+
+	// Broadcast event
+	m.broadcaster.Broadcast(map[string]interface{}{
+		"type":      "proxy_added",
+		"timestamp": time.Now(),
+		"proxy":     m.getProxyStatus(cfg.ID),
+	})
 	return nil
 }
 
@@ -212,15 +287,9 @@ func (m *Manager) StartProxy(id string) error {
 		return err
 	}
 
-	// Broadcast event
-	m.broadcaster.Broadcast(map[string]interface{}{
-		"type":      "proxy_started",
-		"timestamp": time.Now(),
-		"proxy":     m.getProxyStatus(id),
-	})
-
-	// Update enabled state
-	return m.cfgMgr.Update(func(c *config.Config) error {
+	// Update enabled state before broadcasting so the event reports the
+	// config that is actually on disk, not the pre-start value.
+	cfgErr := m.cfgMgr.Update(func(c *config.Config) error {
 		for i, pc := range c.Proxies {
 			if pc.ID == id {
 				c.Proxies[i].Enabled = true
@@ -228,6 +297,15 @@ func (m *Manager) StartProxy(id string) error {
 		}
 		return nil
 	})
+
+	// Broadcast event
+	m.broadcaster.Broadcast(map[string]interface{}{
+		"type":      "proxy_started",
+		"timestamp": time.Now(),
+		"proxy":     m.getProxyStatus(id),
+	})
+
+	return cfgErr
 }
 
 // StopProxy stops a proxy.
@@ -244,15 +322,9 @@ func (m *Manager) StopProxy(id string) error {
 
 	p.Stop()
 
-	// Broadcast event
-	m.broadcaster.Broadcast(map[string]interface{}{
-		"type":      "proxy_stopped",
-		"timestamp": time.Now(),
-		"proxy":     m.getProxyStatus(id),
-	})
-
-	// Update enabled state
-	return m.cfgMgr.Update(func(c *config.Config) error {
+	// Update enabled state before broadcasting so the event reports the
+	// config that is actually on disk, not the pre-stop value.
+	cfgErr := m.cfgMgr.Update(func(c *config.Config) error {
 		for i, pc := range c.Proxies {
 			if pc.ID == id {
 				c.Proxies[i].Enabled = false
@@ -260,6 +332,15 @@ func (m *Manager) StopProxy(id string) error {
 		}
 		return nil
 	})
+
+	// Broadcast event
+	m.broadcaster.Broadcast(map[string]interface{}{
+		"type":      "proxy_stopped",
+		"timestamp": time.Now(),
+		"proxy":     m.getProxyStatus(id),
+	})
+
+	return cfgErr
 }
 
 // StartProxies starts multiple proxies (used by selective bulk actions).
@@ -356,29 +437,7 @@ func (m *Manager) UpdateProxy(cfg config.ProxyConfig) error {
 	old.Stop()
 
 	// Create new proxy with updated config
-	p := proxy.NewProxyInstance(cfg.ID, cfg.Name, cfg.ListenAddr, cfg.TargetAddr, cfg.MaxReadSize, cfg.ConnectionTimeout, cfg.ReadTimeout, cfg.MaxRetries, m.log, m.deviceTracker)
-	if cfg.Protocol != "" {
-		p.Protocol = cfg.Protocol
-	}
-	if cfg.ConnectDelayMs > 0 {
-		p.ConnectDelay = time.Duration(cfg.ConnectDelayMs) * time.Millisecond
-	}
-	if cfg.MaxTargetConns > 0 {
-		p.MaxTargetConns = cfg.MaxTargetConns
-	}
-	if cfg.MinRequestGapMs > 0 {
-		p.MinRequestGap = time.Duration(cfg.MinRequestGapMs) * time.Millisecond
-	}
-	if cfg.RequestTimeoutMs > 0 {
-		p.RequestTimeout = time.Duration(cfg.RequestTimeoutMs) * time.Millisecond
-	}
-	p.CacheEnabled = cfg.CacheEnabled
-	if cfg.CacheTTLMs > 0 {
-		p.CacheTTL = time.Duration(cfg.CacheTTLMs) * time.Millisecond
-	}
-	if cfg.PollIntervalMs > 0 {
-		p.PollInterval = time.Duration(cfg.PollIntervalMs) * time.Millisecond
-	}
+	p := m.newProxyInstance(cfg)
 
 	// Start outside the lock: Start() pre-warms the pool with a synchronous
 	// dial to the target (up to the connection timeout) and would block all
@@ -392,21 +451,11 @@ func (m *Manager) UpdateProxy(cfg config.ProxyConfig) error {
 	m.proxies[cfg.ID] = p
 	m.mu.Unlock()
 
-	// Broadcast event and persist the configuration even when the new
-	// instance failed to start. The create path already treats "exists but
-	// failed to start" as a valid state the health monitor can retry;
-	// returning early here instead would leave config.json describing the
-	// old proxy while the map holds the new one, silently reverting the
-	// update on the next restart.
-
-	m.mu.RLock()
-	m.broadcaster.Broadcast(map[string]interface{}{
-		"type":      "proxy_updated",
-		"timestamp": time.Now(),
-		"proxy":     m.getProxyStatusLocked(cfg.ID),
-	})
-	m.mu.RUnlock()
-
+	// Persist the configuration even when the new instance failed to start.
+	// The create path already treats "exists but failed to start" as a valid
+	// state the health monitor can retry; returning early here instead would
+	// leave config.json describing the old proxy while the map holds the new
+	// one, silently reverting the update on the next restart.
 	cfgErr := m.cfgMgr.Update(func(c *config.Config) error {
 		for i, pc := range c.Proxies {
 			if pc.ID == cfg.ID {
@@ -416,6 +465,16 @@ func (m *Manager) UpdateProxy(cfg config.ProxyConfig) error {
 		}
 		return nil
 	})
+
+	// Broadcast after the persist so the event reports the persisted config
+	// fields, not the pre-update values.
+	m.mu.RLock()
+	m.broadcaster.Broadcast(map[string]interface{}{
+		"type":      "proxy_updated",
+		"timestamp": time.Now(),
+		"proxy":     m.getProxyStatusLocked(cfg.ID),
+	})
+	m.mu.RUnlock()
 
 	if startErr != nil {
 		return fmt.Errorf("proxy %s failed to start after update: %w", cfg.ID, startErr)
@@ -561,6 +620,21 @@ func (m *Manager) StopAll() {
 	wg.Wait()
 }
 
+// StopAllPersist stops every running proxy and persists Enabled=false for all
+// of them, exactly as a single-proxy stop does, so the stopped state survives
+// a restart. Use it for operator-initiated bulk stops; use StopAll for
+// shutdown and reload paths that must not rewrite the config.
+func (m *Manager) StopAllPersist() error {
+	m.StopAll()
+
+	return m.cfgMgr.Update(func(c *config.Config) error {
+		for i := range c.Proxies {
+			c.Proxies[i].Enabled = false
+		}
+		return nil
+	})
+}
+
 // Shutdown stops everything the manager owns, including the one-way helpers
 // (health monitor, device tracker). Intended for process exit only.
 func (m *Manager) Shutdown() {
@@ -618,8 +692,16 @@ func (m *Manager) GetAllConnectionHistory(proxyID string, limit int) ([]*databas
 }
 
 // startHealthMonitor starts a background goroutine that monitors proxy health
-// and restarts proxies that have unexpectedly stopped.
+// and restarts proxies that have unexpectedly stopped. It is a no-op when the
+// monitor is already running.
 func (m *Manager) startHealthMonitor() {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+
+	if m.healthCancel != nil {
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	m.healthCancel = cancel
 
@@ -642,9 +724,13 @@ func (m *Manager) startHealthMonitor() {
 }
 
 func (m *Manager) stopHealthMonitor() {
+	m.healthMu.Lock()
+	defer m.healthMu.Unlock()
+
 	if m.healthCancel != nil {
 		m.healthCancel()
 		m.healthWg.Wait()
+		m.healthCancel = nil
 	}
 }
 

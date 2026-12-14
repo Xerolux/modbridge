@@ -24,6 +24,7 @@ type RateLimiter struct {
 	rate           int
 	burst          int
 	trustedProxies []*net.IPNet
+	unlimited      bool
 	stop           chan struct{}
 	wg             sync.WaitGroup
 }
@@ -59,6 +60,36 @@ func NewRateLimiter(rate, burst int) *RateLimiter {
 func (rl *RateLimiter) Stop() {
 	close(rl.stop)
 	rl.wg.Wait()
+}
+
+// NewUnlimitedRateLimiter returns a rate limiter that never rejects requests.
+// It is used when the operator disabled rate limiting in the configuration;
+// the instance still participates in the middleware chain and Stop lifecycle.
+func NewUnlimitedRateLimiter() *RateLimiter {
+	rl := &RateLimiter{
+		clients:        make(map[string]*clientLimiter),
+		trustedProxies: parseTrustedProxies(),
+		unlimited:      true,
+		stop:           make(chan struct{}),
+	}
+	rl.wg.Add(1)
+	go rl.cleanup()
+	return rl
+}
+
+// Rate returns the configured refill rate (requests per minute).
+func (rl *RateLimiter) Rate() int {
+	return rl.rate
+}
+
+// Burst returns the configured bucket burst size.
+func (rl *RateLimiter) Burst() int {
+	return rl.burst
+}
+
+// Unlimited reports whether enforcement is switched off.
+func (rl *RateLimiter) Unlimited() bool {
+	return rl.unlimited
 }
 
 // parseTrustedProxies parses the MODBRIDGE_TRUSTED_PROXIES environment variable.
@@ -123,14 +154,132 @@ func IsTrustedProxy(trusted []*net.IPNet, addr string) bool {
 	return false
 }
 
-// isTrustedProxy reports whether addr belongs to a configured trusted proxy.
-func (rl *RateLimiter) isTrustedProxy(addr string) bool {
-	return IsTrustedProxy(rl.trustedProxies, addr)
+// HAIngressPeer is the Home Assistant Supervisor ingress proxy address. In
+// add-on mode (MODBRIDGE_HA_INGRESS=1) every request arrives from this peer.
+const HAIngressPeer = "172.30.32.2"
+
+// HAIngressUserHeader carries the Supervisor-provided identity of the
+// logged-in Home Assistant user. It is only believed when the request comes
+// directly from HAIngressPeer and MODBRIDGE_HA_INGRESS is enabled.
+const HAIngressUserHeader = "X-Remote-User-Id"
+
+// HAIngressUserPrefix marks an identity derived from the Supervisor header so
+// it can never collide with a real network address in rate-limit buckets or
+// audit records.
+const HAIngressUserPrefix = "ha-user:"
+
+// HAIngressIdentity returns the Supervisor-provided user id for a request
+// arriving through the Home Assistant ingress proxy, or "" when add-on mode
+// is disabled (MODBRIDGE_HA_INGRESS != 1), the peer is not the ingress proxy,
+// or the header is absent. The header is never trusted from any other peer.
+func HAIngressIdentity(r *http.Request) string {
+	if strings.TrimSpace(os.Getenv("MODBRIDGE_HA_INGRESS")) != "1" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	if host != HAIngressPeer {
+		return ""
+	}
+	return strings.TrimSpace(r.Header.Get(HAIngressUserHeader))
+}
+
+// hostOnly strips the port from a host:port address, returning the bare host.
+func hostOnly(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
+}
+
+// isTrustedIP reports whether ip belongs to one of the trusted proxy networks.
+func isTrustedIP(trusted []*net.IPNet, ip net.IP) bool {
+	for _, n := range trusted {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClientIPFromRequest resolves the originating client IP of a request for rate
+// limiting and audit attribution. When the direct peer (RemoteAddr) is a
+// trusted proxy, X-Forwarded-For is walked right-to-left and the first entry
+// that parses as an IP address and is not itself a trusted proxy is returned
+// (X-Real-IP is consulted only when no X-Forwarded-For entry qualifies); any
+// other peer is returned as-is so clients cannot spoof their address. In Home
+// Assistant add-on mode the Supervisor-provided X-Remote-User-Id identity
+// takes precedence so all ingress users do not share one bucket. The result is
+// a valid IP string, an HAIngressUserPrefix identity, or "unknown".
+func ClientIPFromRequest(trusted []*net.IPNet, r *http.Request) string {
+	if id := HAIngressIdentity(r); id != "" {
+		return HAIngressUserPrefix + id
+	}
+
+	peer := hostOnly(r.RemoteAddr)
+	peerIP := net.ParseIP(peer)
+
+	// Fall back to the direct connection address when the request does not
+	// come from a trusted proxy. This prevents clients from spoofing their IP.
+	if !IsTrustedProxy(trusted, r.RemoteAddr) {
+		if peerIP != nil {
+			return peerIP.String()
+		}
+		return "unknown"
+	}
+
+	// Walk X-Forwarded-For right-to-left: entries appended by untrusted hops
+	// can be forged by the client, so trusted proxies are skipped from the
+	// right until the first untrusted valid IP address is reached. Any
+	// unparseable entry terminates the walk so malformed hops cannot smuggle
+	// an address further left.
+	if xffValues := r.Header.Values("X-Forwarded-For"); len(xffValues) > 0 {
+		var parts []string
+		for _, v := range xffValues {
+			parts = append(parts, strings.Split(v, ",")...)
+		}
+		for i := len(parts) - 1; i >= 0; i-- {
+			candidate := strings.TrimSpace(parts[i])
+			if candidate == "" {
+				continue
+			}
+			ip := net.ParseIP(candidate)
+			if ip == nil {
+				break
+			}
+			if isTrustedIP(trusted, ip) {
+				continue
+			}
+			return ip.String()
+		}
+	}
+
+	// X-Real-IP is set by the immediate proxy only; apply the same validity
+	// and trusted filters.
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		if ip := net.ParseIP(strings.TrimSpace(xri)); ip != nil && !isTrustedIP(trusted, ip) {
+			return ip.String()
+		}
+	}
+
+	// Nothing trustworthy in the headers: attribute the request to the peer.
+	if peerIP != nil {
+		return peerIP.String()
+	}
+	return "unknown"
 }
 
 // Middleware returns a rate limiting middleware
 func (rl *RateLimiter) Middleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if rl.unlimited {
+			next(w, r)
+			return
+		}
+
 		ip := rl.getClientIP(r)
 
 		if !rl.allow(ip) {
@@ -199,64 +348,11 @@ func (rl *RateLimiter) allow(ip string) bool {
 	return false
 }
 
-// getClientIP extracts the client IP address. Proxy headers are only used
-// when the direct connection originates from a trusted proxy.
+// getClientIP extracts the client IP address used to key rate-limit buckets.
+// Proxy headers are only used when the direct connection originates from a
+// trusted proxy; see ClientIPFromRequest for the resolution rules.
 func (rl *RateLimiter) getClientIP(r *http.Request) string {
-	// Always fall back to the direct connection address when the request is not
-	// coming from a trusted proxy. This prevents clients from spoofing their IP.
-	if !rl.isTrustedProxy(r.RemoteAddr) {
-		if ip := normalizeIP(r.RemoteAddr); ip != "" {
-			return ip
-		}
-		return "unknown"
-	}
-
-	// Check X-Forwarded-For header (right-most untrusted address is safest;
-	// left-most can be spoofed by the client).
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		ips := strings.Split(xff, ",")
-		for i := len(ips) - 1; i >= 0; i-- {
-			if ip := normalizeIP(ips[i]); ip != "" {
-				return ip
-			}
-		}
-	}
-
-	// Check X-Real-IP header
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		if ip := normalizeIP(xri); ip != "" {
-			return ip
-		}
-	}
-
-	// Fallback to RemoteAddr
-	if ip := normalizeIP(r.RemoteAddr); ip != "" {
-		return ip
-	}
-
-	return "unknown"
-}
-
-func normalizeIP(candidate string) string {
-	candidate = strings.TrimSpace(candidate)
-	if candidate == "" {
-		return ""
-	}
-
-	if ip := net.ParseIP(candidate); ip != nil {
-		return ip.String()
-	}
-
-	host, _, err := net.SplitHostPort(candidate)
-	if err != nil {
-		return candidate
-	}
-
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
-	}
-
-	return host
+	return ClientIPFromRequest(rl.trustedProxies, r)
 }
 
 // cleanup removes inactive clients
