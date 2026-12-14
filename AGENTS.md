@@ -280,7 +280,7 @@ import (
 
 ## Frontend Conventions
 
-**Stack:** Vue.js 3 (Composition API), Pinia, Vue Router, PrimeVue 5, Tailwind CSS, Axios, vue-i18n
+**Stack:** Vue.js 3 (Composition API), Pinia, Vue Router, PrimeVue 4 (MIT), Tailwind CSS, Axios, vue-i18n
 
 - Components use `<script setup>` syntax
 - State management via Pinia stores in `frontend/src/stores/`

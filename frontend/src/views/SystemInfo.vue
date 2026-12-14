@@ -319,23 +319,23 @@ import DataHealth from '../components/DataHealth.vue';
       try {
           const res = await axios.get('/api/logs/download', { responseType: 'blob' });
           downloadBlob(res.data, 'proxy.log');
-          toast.add({ severity: 'success', summary: 'Success', detail: 'Logs downloaded', life: 3000 });
+          toast.add({ severity: 'success', summary: t('common.success'), detail: t('system.logsDownloaded'), life: 3000 });
       } catch (e) {
-          toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to download logs', life: 5000 });
+          toast.add({ severity: 'error', summary: t('common.error'), detail: t('system.logsDownloadFailed'), life: 5000 });
       }
   };
 
  const restartSystem = () => {
      confirm.require({
-         message: 'Are you sure you want to restart the system?',
-         header: 'Confirm Restart',
+         message: t('system.restartConfirm'),
+         header: t('common.confirm'),
          icon: 'pi pi-exclamation-triangle',
          accept: async () => {
              try {
                  await axios.post('/api/system/restart');
-                 toast.add({ severity: 'info', summary: 'Restarting', detail: 'System is restarting...', life: 5000 });
+                 toast.add({ severity: 'info', summary: t('common.info'), detail: t('config.restarting'), life: 5000 });
              } catch (e) {
-                 toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to restart', life: 3000 });
+                 toast.add({ severity: 'error', summary: t('common.error'), detail: t('config.restartFailed'), life: 3000 });
              }
          }
      });
@@ -349,10 +349,10 @@ const startAllProxies = async () => {
         accept: async () => {
             try {
                 await axios.post('/api/proxies/control', { action: 'start_all' });
-                toast.add({ severity: 'success', summary: 'Success', detail: 'All proxies started', life: 3000 });
+                toast.add({ severity: 'success', summary: t('common.success'), detail: t('system.allProxiesStarted'), life: 3000 });
                 await fetchInfo();
             } catch (e) {
-                toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to start proxies', life: 3000 });
+                toast.add({ severity: 'error', summary: t('common.error'), detail: t('system.startProxiesFailed'), life: 3000 });
             }
         }
     });
@@ -360,16 +360,16 @@ const startAllProxies = async () => {
 
 const stopAllProxies = async () => {
     confirm.require({
-        message: 'Are you sure you want to stop all proxies?',
-        header: 'Confirm Stop',
+        message: t('control.stopAllConfirm'),
+        header: t('common.confirm'),
         icon: 'pi pi-exclamation-triangle',
         accept: async () => {
             try {
                 await axios.post('/api/proxies/control', { action: 'stop_all' });
-                toast.add({ severity: 'success', summary: 'Success', detail: 'All proxies stopped', life: 3000 });
+                toast.add({ severity: 'success', summary: t('common.success'), detail: t('system.allProxiesStopped'), life: 3000 });
                 await fetchInfo();
             } catch (e) {
-                toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to stop proxies', life: 3000 });
+                toast.add({ severity: 'error', summary: t('common.error'), detail: t('system.stopProxiesFailed'), life: 3000 });
             }
         }
     });
@@ -383,10 +383,10 @@ const restartAllProxies = async () => {
         accept: async () => {
             try {
                 await axios.post('/api/proxies/control', { action: 'restart_all' });
-                toast.add({ severity: 'success', summary: 'Success', detail: 'All proxies restarted', life: 3000 });
+                toast.add({ severity: 'success', summary: t('common.success'), detail: t('system.allProxiesRestarted'), life: 3000 });
                 await fetchInfo();
             } catch (e) {
-                toast.add({ severity: 'error', summary: 'Error', detail: 'Failed to restart proxies', life: 3000 });
+                toast.add({ severity: 'error', summary: t('common.error'), detail: t('system.restartProxiesFailed'), life: 3000 });
             }
         }
     });
@@ -402,23 +402,23 @@ const checkPorts = async () => {
         if (blockedPorts.value.length > 0) {
             toast.add({
                 severity: 'warn',
-                summary: 'Blocked Ports',
-                detail: `${blockedPorts.value.length} port(s) in use`,
+                summary: t('system.blockedPorts'),
+                detail: t('system.portsInUseCount', { count: blockedPorts.value.length }),
                 life: 5000
             });
         } else {
             toast.add({
                 severity: 'success',
-                summary: 'All Clear',
-                detail: 'All ports are free',
+                summary: t('common.success'),
+                detail: t('system.allPortsFree'),
                 life: 3000
             });
         }
     } catch (e) {
         toast.add({
             severity: 'error',
-            summary: 'Error',
-            detail: 'Failed to check ports',
+            summary: t('common.error'),
+            detail: t('system.checkPortsFailed'),
             life: 3000
         });
     } finally {
@@ -428,8 +428,12 @@ const checkPorts = async () => {
 
 const releasePort = (portInfo) => {
     confirm.require({
-        message: `Kill process ${portInfo.process} (PID: ${portInfo.pid}) on port ${portInfo.port}?`,
-        header: 'Confirm Port Release',
+        message: t('system.releasePortConfirm', {
+            process: portInfo.process,
+            pid: portInfo.pid,
+            port: portInfo.port
+        }),
+        header: t('system.releasePort'),
         icon: 'pi pi-exclamation-triangle',
         accept: async () => {
             try {
@@ -439,16 +443,16 @@ const releasePort = (portInfo) => {
                 });
                 toast.add({
                     severity: 'success',
-                    summary: 'Success',
-                    detail: `Process ${portInfo.pid} killed, port ${portInfo.port} released`,
+                    summary: t('common.success'),
+                    detail: t('system.portReleased', { pid: portInfo.pid, port: portInfo.port }),
                     life: 3000
                 });
                 await checkPorts();
             } catch (e) {
                 toast.add({
                     severity: 'error',
-                    summary: 'Error',
-                    detail: e.response?.data || 'Failed to release port',
+                    summary: t('common.error'),
+                    detail: e.response?.data || t('system.releasePortFailed'),
                     life: 3000
                 });
             }

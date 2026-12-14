@@ -9,7 +9,7 @@ import { navigation } from './router/navigation';
 
 const store = useAppStore();
 const toast = useToast();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const appShellClass = computed(() => [
   store.theme, // 'light' | 'dark' | 'bw'
@@ -43,6 +43,14 @@ watch(
   () => [store.theme, store.accent, store.density, store.reducedMotion],
   applyTheme,
   { immediate: true, deep: true }
+);
+
+watch(
+  locale,
+  (lang) => {
+    document.documentElement.lang = lang;
+  },
+  { immediate: true }
 );
 
 onMounted(() => {

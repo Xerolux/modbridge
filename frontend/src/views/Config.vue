@@ -27,23 +27,23 @@
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div>
                                     <label class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">{{ t('config.logLevel') }}</label>
-                                    <Dropdown v-model="config.log_level" :options="logLevels" optionLabel="label" optionValue="value" class="w-full" />
+                                    <Dropdown v-model="config.log_level" :options="logLevels" optionLabel="label" optionValue="value" :disabled="!auth.hasPermission('config:edit')" class="w-full" />
                                 </div>
                                 <div>
                                     <label class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">{{ t('config.logMaxSize') }}</label>
-                                    <InputNumber v-model="config.log_max_size" :min="1" class="w-full" />
+                                    <InputNumber v-model="config.log_max_size" :min="1" :disabled="!auth.hasPermission('config:edit')" class="w-full" />
                                 </div>
                                 <div>
                                     <label class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">{{ t('config.logMaxFiles') }}</label>
-                                    <InputNumber v-model="config.log_max_files" :min="1" class="w-full" />
+                                    <InputNumber v-model="config.log_max_files" :min="1" :disabled="!auth.hasPermission('config:edit')" class="w-full" />
                                 </div>
                                 <div>
                                     <label class="block text-sm font-medium text-gray-600 dark:text-gray-300 mb-1">{{ t('config.logMaxAgeDays') }}</label>
-                                    <InputNumber v-model="config.log_max_age_days" :min="1" class="w-full" />
+                                    <InputNumber v-model="config.log_max_age_days" :min="1" :disabled="!auth.hasPermission('config:edit')" class="w-full" />
                                 </div>
                             </div>
 
-                            <Button @click="saveConfig" :disabled="!configLoaded || savingConfig" :loading="savingConfig" :label="t('config.saveLogging')" icon="pi pi-save" />
+                            <Button v-if="auth.hasPermission('config:edit')" @click="saveConfig" :disabled="!configLoaded || savingConfig" :loading="savingConfig" :label="t('config.saveLogging')" icon="pi pi-save" />
                         </div>
                     </TabPanel>
 
@@ -310,7 +310,7 @@ import PageState from '../components/PageState.vue';
   import InputNumber from 'primevue/inputnumber';
   import InputText from 'primevue/inputtext';
   import ToggleSwitch from 'primevue/toggleswitch';
-  import Chips from 'primevue/inputtags';
+  import Chips from 'primevue/chips';
   import { useToast } from 'primevue/usetoast';
   import { useConfirm } from 'primevue/useconfirm';
   import ConfigForm from '../components/ConfigForm.vue';

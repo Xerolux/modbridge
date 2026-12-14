@@ -332,9 +332,11 @@ const applyBatchConfig = async () => {
 
   applying.value = true;
   try {
-    const promises = selectedProxies.value.map(proxyId => {
+    // One PUT per proxy, sequentially: a parallel burst would trip the API
+    // rate limit once enough proxies are selected.
+    for (const proxyId of selectedProxies.value) {
       const proxy = props.proxies.find(p => p.id === proxyId);
-      if (!proxy) return Promise.resolve();
+      if (!proxy) continue;
 
       const updatedProxy = {
         ...proxy,
@@ -350,10 +352,9 @@ const applyBatchConfig = async () => {
         paused: batchConfig.paused
       };
 
-      return axios.put('/api/proxies', updatedProxy);
-    });
+      await axios.put('/api/proxies', updatedProxy);
+    }
 
-    await Promise.all(promises);
     toast.add({ severity: 'success', summary: t('common.success'), detail: t('configPanel.applied'), life: 3000 });
     emit('refresh');
     selectedProxies.value = [];

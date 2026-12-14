@@ -1,5 +1,6 @@
 import { ref, getCurrentScope, onScopeDispose } from 'vue';
 import { appURL } from './appURL.js';
+import { onUnauthorized } from './authEvents';
 import { EVENT_SOURCE_CONFIG } from './constants';
 
 export function useEventSource(url, options = {}) {
@@ -13,13 +14,69 @@ export function useEventSource(url, options = {}) {
   const eventSource = ref(null);
   let reconnectAttempts = 0;
   let reconnectTimeout = null;
+  let livenessTimer = null;
+  let listenersAttached = false;
+  let unsubUnauthorized = null;
   let manualClose = false; // true when disconnect() is called explicitly
   let reconnecting = false;
-  const maxReconnectAttempts = EVENT_SOURCE_CONFIG.MAX_RECONNECT_ATTEMPTS;
+
+  const handleOnline = () => {
+    if (!manualClose && !document.hidden && navigator.onLine) {
+      reconnectAttempts = 0;
+      connect();
+    }
+  };
+
+  const handleVisibilityChange = () => {
+    if (
+      !manualClose &&
+      !document.hidden &&
+      navigator.onLine &&
+      (!isConnected.value || Date.now() - lastMessageAt.value > 45000)
+    ) {
+      reconnectAttempts = 0;
+      connect();
+    }
+  };
+
+  const startMonitoring = () => {
+    if (!livenessTimer) {
+      livenessTimer = setInterval(() => {
+        if (!manualClose && !document.hidden && isConnected.value && Date.now() - lastMessageAt.value > 45000) {
+          connect();
+        }
+      }, 15000);
+    }
+    if (!listenersAttached) {
+      window.addEventListener('online', handleOnline);
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      listenersAttached = true;
+    }
+    if (!unsubUnauthorized) {
+      unsubUnauthorized = onUnauthorized(() => disconnect());
+    }
+  };
+
+  const stopMonitoring = () => {
+    if (livenessTimer) {
+      clearInterval(livenessTimer);
+      livenessTimer = null;
+    }
+    if (listenersAttached) {
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      listenersAttached = false;
+    }
+    if (unsubUnauthorized) {
+      unsubUnauthorized();
+      unsubUnauthorized = null;
+    }
+  };
 
   const connect = () => {
     manualClose = false;
     reconnecting = false;
+    startMonitoring();
 
     if (reconnectTimeout) {
       clearTimeout(reconnectTimeout);
@@ -62,7 +119,7 @@ export function useEventSource(url, options = {}) {
         }
       };
 
-      eventSource.value.onerror = (err) => {
+      eventSource.value.onerror = () => {
         isConnected.value = false;
 
         // Don't reconnect if the user explicitly disconnected
@@ -76,22 +133,10 @@ export function useEventSource(url, options = {}) {
           eventSource.value = null;
         }
 
-        // Stop retrying after max attempts to prevent infinite loops
-        if (reconnectAttempts >= maxReconnectAttempts) {
-          error.value = new Error(`SSE: Max reconnect attempts (${maxReconnectAttempts}) reached`);
-          return;
-        }
-
-        // Give up on authentication/authorization errors; they will not recover by reconnecting
-        if (err?.target?.readyState === EventSource.CLOSED && (err?.target?.status === 401 || err?.target?.status === 403)) {
-          disconnect();
-          return;
-        }
-
-        // Exponential backoff with ±30% jitter — prevents thundering herd
-        // when many clients reconnect simultaneously after a server restart
+        // Exponential backoff with ±30% jitter, capped at MAX_DELAY — keeps
+        // retrying indefinitely so long outages recover automatically.
         const base = Math.min(
-          EVENT_SOURCE_CONFIG.INITIAL_DELAY * Math.pow(2, reconnectAttempts),
+          EVENT_SOURCE_CONFIG.INITIAL_DELAY * Math.pow(2, Math.min(reconnectAttempts, 10)),
           EVENT_SOURCE_CONFIG.MAX_DELAY
         );
         const jitter = (Math.random() * 0.6 - 0.3) * base;
@@ -109,15 +154,8 @@ export function useEventSource(url, options = {}) {
     }
   };
 
-  const resume = () => { if (!manualClose && !document.hidden && navigator.onLine) connect(); };
-  const livenessTimer = setInterval(() => {
-    if (!manualClose && !document.hidden && isConnected.value && Date.now() - lastMessageAt.value > 45000) connect();
-  }, 15000);
-  window.addEventListener('online', resume);
-
   const disconnect = () => {
-    clearInterval(livenessTimer);
-    window.removeEventListener('online', resume);
+    stopMonitoring();
     manualClose = true;
     if (reconnectTimeout) {
       clearTimeout(reconnectTimeout);

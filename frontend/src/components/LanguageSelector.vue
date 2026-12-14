@@ -46,6 +46,7 @@ const toggleMenu = (event) => {
 const setLanguage = (lang) => {
     locale.value = lang;
     saveLanguage(lang);
+    document.documentElement.lang = lang;
 };
 </script>
 

@@ -269,7 +269,7 @@ import { useAuthStore } from '../../stores/auth';
 import { useAutoRefresh } from '../../utils/useAutoRefresh';
 import { REFRESH_INTERVALS } from '../../utils/constants';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const users = ref([]);
 const search = ref('');
@@ -336,7 +336,7 @@ const getRolePermissions = (role) => roleMeta.value[role]?.permissions || [];
 const formatDate = (dateStr) => {
   if (!dateStr) return '';
   const d = new Date(dateStr);
-  return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return d.toLocaleDateString(locale.value, { day: '2-digit', month: '2-digit', year: 'numeric' });
 };
 
 const loadUsers = async () => {

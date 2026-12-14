@@ -9,7 +9,7 @@
           <span>{{ t('common.lastRefreshed') }}: {{ timeAgo }}</span>
         </div>
       </div>
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <Button
           :label="t('devices.exportCsv')"
           icon="pi pi-download"
@@ -22,6 +22,7 @@
           :loading="isRefreshing"
           @click="refreshNow"
         />
+        <small class="text-xs text-gray-400 dark:text-gray-500">{{ t('devices.exportCapNote') }}</small>
       </div>
     </div>
 
@@ -77,7 +78,7 @@
         </Column>
         <Column field="firstSeen" :header="t('devices.firstSeen')" sortable>
           <template #body="{ data }">
-            {{ formatDate(data.firstSeen) }}
+            {{ formatDate(data.firstSeen, locale) }}
           </template>
         </Column>
         <Column field="connectionCount" :header="t('devices.connections')" sortable>
@@ -126,11 +127,11 @@
           </div>
           <div>
             <label class="font-semibold">{{ t('devices.firstSeen') }}:</label>
-            <p>{{ formatDate(selectedDevice.firstSeen) }}</p>
+            <p>{{ formatDate(selectedDevice.firstSeen, locale) }}</p>
           </div>
           <div>
             <label class="font-semibold">{{ t('devices.lastSeen') }}</label>
-            <p>{{ selectedDevice.lastSeen ? formatDate(selectedDevice.lastSeen) : 'N/A' }}</p>
+            <p>{{ selectedDevice.lastSeen ? formatDate(selectedDevice.lastSeen, locale) : 'N/A' }}</p>
           </div>
           <div>
             <label class="font-semibold">{{ t('devices.totalConnections') }}</label>
@@ -144,7 +145,8 @@
       <div class="flex flex-col gap-4">
         <div class="flex justify-between items-center">
           <h3>{{ selectedDevice?.ip }}</h3>
-          <div class="flex gap-2">
+          <div class="flex items-center gap-2">
+            <small class="text-xs text-gray-400 dark:text-gray-500">{{ t('devices.exportCapNote') }}</small>
             <Button
               :label="t('devices.exportCsv')"
               icon="pi pi-download"
@@ -162,13 +164,15 @@
           stripedRows
           class="p-datatable-sm"
         >
-          <Column field="proxyID" :header="t('devices.proxyId')" sortable></Column>
-          <Column field="connectedAt" :header="t('devices.connectedAt')" sortable>
+          <!-- The API serialises Go field names (ConnectionHistoryEntry has no
+               JSON tags): ProxyID, ConnectedAt, RequestCount. -->
+          <Column field="ProxyID" :header="t('devices.proxyId')" sortable></Column>
+          <Column field="ConnectedAt" :header="t('devices.connectedAt')" sortable>
             <template #body="{ data }">
-              {{ formatDateTime(data.connectedAt) }}
+              {{ formatDateTime(data.ConnectedAt, locale) }}
             </template>
           </Column>
-          <Column field="requestCount" :header="t('devices.requestCount')" sortable></Column>
+          <Column field="RequestCount" :header="t('devices.requestCount')" sortable></Column>
         </DataTable>
       </div>
     </Dialog>
@@ -194,7 +198,7 @@ import { formatDate, formatDateTime } from '../utils/helpers';
 import { useAutoRefresh } from '../utils/useAutoRefresh';
 import { REFRESH_INTERVALS } from '../utils/constants';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const store = useAppStore();
 const toast = useToast();
@@ -259,17 +263,39 @@ const filteredDevices = computed(() => {
   return result;
 });
 
+const mapDevice = (device) => ({
+  ...device,
+  connectionCount: device.request_count || 0,
+  firstSeen: device.first_seen,
+  lastSeen: device.last_connect,
+});
+
+// Merge the fresh server rows with the current list: reuse the existing object
+// for unchanged devices so the 15 s auto-refresh does not wipe in-progress
+// inline edits (the name InputText saves on change).
+const mergeDevices = (incoming) => {
+  const prevByIp = new Map(devices.value.map(d => [d.ip, d]));
+  return incoming.map(raw => {
+    const prev = prevByIp.get(raw.ip);
+    if (!prev) return mapDevice(raw);
+    const next = mapDevice(raw);
+    if (prev.name === next.name &&
+        prev.mac === next.mac &&
+        prev.connectionCount === next.connectionCount &&
+        prev.firstSeen === next.firstSeen &&
+        prev.lastSeen === next.lastSeen) {
+      return prev;
+    }
+    return next;
+  });
+};
+
 const fetchDevices = async () => {
   loading.value = true;
   error.value = null;
   try {
     const res = await axios.get('/api/devices');
-    devices.value = res.data.map(device => ({
-      ...device,
-      connectionCount: device.request_count || 0,
-      firstSeen: device.first_seen,
-      lastSeen: device.last_connect,
-    }));
+    devices.value = mergeDevices(res.data);
     loading.value = false;
   } catch (e) {
     error.value = e.response?.data?.error || e.message;
@@ -312,7 +338,7 @@ const showConnectionHistory = async (ip) => {
 const exportHistoryCSV = async () => {
   // The store catches errors internally and returns false — check the result,
   // otherwise a failed export would still show the success toast.
-  const ok = await store.exportDeviceHistory('csv');
+  const ok = await store.exportDeviceHistory('csv', selectedDevice.value?.ip);
   if (ok) {
     toast.add({ severity: 'success', summary: t('common.success'), detail: t('devices.exported'), life: 3000 });
   } else {
@@ -338,12 +364,7 @@ const getConnectionSeverity = (count) => {
 const silentFetchDevices = async ({ signal } = {}) => {
   try {
     const res = await axios.get('/api/devices', { signal });
-    devices.value = res.data.map(device => ({
-      ...device,
-      connectionCount: device.request_count || 0,
-      firstSeen: device.first_seen,
-      lastSeen: device.last_connect,
-    }));
+    devices.value = mergeDevices(res.data);
     error.value = null;
   } catch (e) {
     return false;

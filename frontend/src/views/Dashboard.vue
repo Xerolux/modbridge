@@ -187,10 +187,12 @@ import ProxyConfigPanel from '../components/ProxyConfigPanel.vue';
 import { useEventSource } from '../utils/eventSource';
 import { BREAKPOINTS, DASHBOARD_CONFIG, GRID_CONFIG } from '../utils/constants';
 import { debounce, formatNumber } from '../utils/helpers';
+import { useAppStore } from '../stores/appStore';
 
 const STORAGE_KEY = 'dashboard_layout_v2';
 const router = useRouter();
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const grid = ref(null);
 const proxies = ref([]);
@@ -403,6 +405,7 @@ onMounted(async () => {
           }
           proxies.value = proxies.value.filter(proxy => proxy.id !== eventData.proxy_id);
           widgets.value = widgets.value.filter(w => w.proxy_id !== eventData.proxy_id);
+          appStore.setProxies(proxies.value);
           saveLayout();
           break;
         }
@@ -452,6 +455,8 @@ const updateProxyCollection = (proxyData) => {
     widgets.value[widgetIndex].title = proxyData.name;
     widgets.value[widgetIndex].status = proxyData.status;
   }
+  // SSE-driven changes also belong in the store (sidebar counters).
+  appStore.setProxies(proxies.value);
 };
 
 const loadGrid = (layout) => {
@@ -548,6 +553,9 @@ const fetchData = async (isInitial = false, shareInitial = false) => {
     const res = await (shareInitial ? fetchInitialProxyList() : axios.get('/api/proxies'));
     if (disposed || thisVersion !== fetchVersion) return;
     proxies.value = res.data;
+    // Mirror into the store so the sidebar counters stay current
+    // (Layout.vue reads appStore.proxies).
+    appStore.setProxies(proxies.value);
     refreshFailed.value = false;
     lastSuccess.value = new Date();
     if (isInitial) loading.value = false;

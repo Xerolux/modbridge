@@ -47,6 +47,7 @@
               </p>
             </div>
             <Button
+              v-if="auth.hasPermission('proxy:create')"
               :label="t('configForm.addProxy')"
               icon="pi pi-plus"
               @click="addProxy"
@@ -116,7 +117,7 @@
 
                   <div class="flex flex-wrap items-center gap-2">
                     <Button
-                      v-if="proxy._isDirty || proxy._isNew"
+                      v-if="(proxy._isNew && auth.hasPermission('proxy:create')) || (proxy._isDirty && auth.hasPermission('proxy:edit'))"
                       :label="proxy._isNew ? t('configForm.create') : t('config.save')"
                       icon="pi pi-save"
                       @click.stop="saveProxy(proxy, index)"
@@ -132,6 +133,7 @@
                       size="small"
                     />
                     <Button
+                      v-if="proxy._isNew ? auth.hasPermission('proxy:create') : auth.hasPermission('proxy:delete')"
                       icon="pi pi-trash"
                       severity="danger"
                       text
@@ -145,25 +147,25 @@
                 <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-12">
                   <div class="field-group xl:col-span-4">
                     <label>{{ t('control.form.name') }}</label>
-                    <input v-model="proxy.name" type="text" placeholder="Factory Line A" @input="markDirty(proxy, index)" />
+                    <input v-model="proxy.name" type="text" placeholder="Factory Line A" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'name')" class="field-error">{{ getFieldError(proxy, index, 'name') }}</small>
                   </div>
 
                   <div class="field-group xl:col-span-4">
                     <label>{{ t('control.form.listenAddr') }}</label>
-                    <input v-model="proxy.listen_addr" type="text" placeholder=":5020" @input="markDirty(proxy, index)" />
+                    <input v-model="proxy.listen_addr" type="text" placeholder=":5020" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'listen_addr')" class="field-error">{{ getFieldError(proxy, index, 'listen_addr') }}</small>
                   </div>
 
                   <div class="field-group xl:col-span-4">
                     <label>{{ t('control.form.targetAddr') }}</label>
-                    <input v-model="proxy.target_addr" type="text" placeholder="192.168.1.100:502" @input="markDirty(proxy, index)" />
+                    <input v-model="proxy.target_addr" type="text" placeholder="192.168.1.100:502" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'target_addr')" class="field-error">{{ getFieldError(proxy, index, 'target_addr') }}</small>
                   </div>
 
                   <div class="field-group xl:col-span-6">
                     <label>{{ t('config.description') }}</label>
-                    <input v-model="proxy.description" type="text" :placeholder="t('configForm.descriptionPlaceholder')" @input="markDirty(proxy, index)" />
+                    <input v-model="proxy.description" type="text" :placeholder="t('configForm.descriptionPlaceholder')" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                   </div>
 
                   <div class="field-group xl:col-span-6">
@@ -172,6 +174,7 @@
                       v-model="proxy.tags"
                       type="text"
                       placeholder="production, critical, plc"
+                      :disabled="!canEditProxy(proxy)"
                       @input="markDirty(proxy, index)"
                     />
                   </div>
@@ -180,11 +183,11 @@
                 <div class="flex flex-col gap-3 rounded-[20px] border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/10 p-4 lg:flex-row lg:items-center lg:justify-between">
                   <div class="flex flex-wrap gap-3">
                     <label class="toggle-chip">
-                      <input type="checkbox" v-model="proxy.enabled" @change="markDirty(proxy, index)" />
+                      <input type="checkbox" v-model="proxy.enabled" :disabled="!canEditProxy(proxy)" @change="markDirty(proxy, index)" />
                       <span>{{ t('config.enabled') }}</span>
                     </label>
                     <label class="toggle-chip">
-                      <input type="checkbox" v-model="proxy.paused" @change="markDirty(proxy, index)" />
+                      <input type="checkbox" v-model="proxy.paused" :disabled="!canEditProxy(proxy)" @change="markDirty(proxy, index)" />
                       <span>{{ t('configForm.paused') }}</span>
                     </label>
                   </div>
@@ -202,57 +205,57 @@
                 <div v-if="proxy._showAdvanced" class="advanced-grid rounded-[20px] border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-black/10 p-4">
                   <div class="field-group">
                     <label>{{ t('control.form.connectionTimeout') }}</label>
-                    <input v-model.number="proxy.connection_timeout" type="number" min="1" max="300" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.connection_timeout" type="number" min="1" max="300" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'connection_timeout')" class="field-error">{{ getFieldError(proxy, index, 'connection_timeout') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.readTimeout') }}</label>
-                    <input v-model.number="proxy.read_timeout" type="number" min="1" max="300" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.read_timeout" type="number" min="1" max="300" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'read_timeout')" class="field-error">{{ getFieldError(proxy, index, 'read_timeout') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.maxRetries') }}</label>
-                    <input v-model.number="proxy.max_retries" type="number" min="0" max="10" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.max_retries" type="number" min="0" max="10" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'max_retries')" class="field-error">{{ getFieldError(proxy, index, 'max_retries') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.maxReadSize') }}</label>
-                    <input v-model.number="proxy.max_read_size" type="number" min="0" max="65535" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.max_read_size" type="number" min="0" max="65535" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'max_read_size')" class="field-error">{{ getFieldError(proxy, index, 'max_read_size') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.connectDelay') }}</label>
-                    <input v-model.number="proxy.connect_delay_ms" type="number" min="0" max="60000" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.connect_delay_ms" type="number" min="0" max="60000" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'connect_delay_ms')" class="field-error">{{ getFieldError(proxy, index, 'connect_delay_ms') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.maxTargetConns') }}</label>
-                    <input v-model.number="proxy.max_target_conns" type="number" min="0" max="100" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.max_target_conns" type="number" min="0" max="100" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'max_target_conns')" class="field-error">{{ getFieldError(proxy, index, 'max_target_conns') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.minRequestGap') }}</label>
-                    <input v-model.number="proxy.min_request_gap_ms" type="number" min="0" max="10000" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.min_request_gap_ms" type="number" min="0" max="10000" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'min_request_gap_ms')" class="field-error">{{ getFieldError(proxy, index, 'min_request_gap_ms') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.requestTimeout') }}</label>
-                    <input v-model.number="proxy.request_timeout_ms" type="number" min="0" max="600000" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.request_timeout_ms" type="number" min="0" max="600000" :disabled="!canEditProxy(proxy)" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'request_timeout_ms')" class="field-error">{{ getFieldError(proxy, index, 'request_timeout_ms') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.cacheEnabled') }}</label>
-                    <input v-model="proxy.cache_enabled" type="checkbox" @change="markDirty(proxy, index)" />
+                    <input v-model="proxy.cache_enabled" type="checkbox" :disabled="!canEditProxy(proxy)" @change="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'cache_enabled')" class="field-error">{{ getFieldError(proxy, index, 'cache_enabled') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.cacheTtl') }}</label>
-                    <input v-model.number="proxy.cache_ttl_ms" type="number" min="0" max="3600000" :disabled="!proxy.cache_enabled" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.cache_ttl_ms" type="number" min="0" max="3600000" :disabled="!canEditProxy(proxy) || !proxy.cache_enabled" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'cache_ttl_ms')" class="field-error">{{ getFieldError(proxy, index, 'cache_ttl_ms') }}</small>
                   </div>
                   <div class="field-group">
                     <label>{{ t('control.form.pollInterval') }}</label>
-                    <input v-model.number="proxy.poll_interval_ms" type="number" min="0" max="3600000" :disabled="!proxy.cache_enabled" @input="markDirty(proxy, index)" />
+                    <input v-model.number="proxy.poll_interval_ms" type="number" min="0" max="3600000" :disabled="!canEditProxy(proxy) || !proxy.cache_enabled" @input="markDirty(proxy, index)" />
                     <small v-if="getFieldError(proxy, index, 'poll_interval_ms')" class="field-error">{{ getFieldError(proxy, index, 'poll_interval_ms') }}</small>
                   </div>
                 </div>
@@ -262,7 +265,7 @@
         </div>
 
         <aside class="space-y-4">
-          <div class="side-card rounded-[24px] p-5">
+          <div v-if="auth.hasPermission('config:edit')" class="side-card rounded-[24px] p-5">
             <div class="space-y-3">
               <div>
                 <p class="text-xs uppercase tracking-[0.24em] text-[var(--text-muted)]">{{ t('configForm.webInterface') }}</p>                <h3 class="mt-1 text-xl font-bold text-[var(--text-primary)]">{{ t('configForm.portTitle') }}</h3>
@@ -323,9 +326,11 @@ import { useToast } from 'primevue/usetoast';
 import { VueDraggable } from 'vue-draggable-plus';
 import GripVerticalIcon from './icons/GripVertical.vue';
 import { useAppStore } from '../stores/appStore';
+import { useAuthStore } from '../stores/auth';
 import validators from '../utils/validators';
 
 const { t } = useI18n();
+const auth = useAuthStore();
 const store = useAppStore();
 const confirm = useConfirm();
 const toast = useToast();
@@ -344,6 +349,9 @@ const getProxyKey = (proxy, index) => proxy.id || proxy._tempId || `proxy-${inde
 const getValidationKey = (proxy, index) => getProxyKey(proxy, index);
 
 const isProxyDirty = (proxy) => Boolean(proxy._isDirty || proxy._isNew);
+
+const canEditProxy = (proxy) =>
+  proxy._isNew ? auth.hasPermission('proxy:create') : auth.hasPermission('proxy:edit');
 
 const normalizeTags = (proxy) => {
   if (Array.isArray(proxy.tags)) return proxy.tags.filter(Boolean);
@@ -469,6 +477,7 @@ const savePort = async () => {
 };
 
 const markDirty = (proxy, index) => {
+  if (!canEditProxy(proxy)) return;
   if (!proxy._isNew) {
     proxy._isDirty = true;
   }

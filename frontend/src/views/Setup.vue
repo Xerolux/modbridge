@@ -15,6 +15,7 @@ const form = ref({ name: '', listen_addr: ':5020', target_addr: '', enabled: fal
 const busy = ref(false);
 const failed = ref(false);
 const createdId = ref('');
+const startError = ref('');
 const diagnosis = ref(null);
 const validAddress = (address, allowEmptyHost) => {
   const match = address.trim().match(/^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]*):([0-9]+)$/);
@@ -28,6 +29,8 @@ const save = async () => {
   try {
     const response = await axios.post('/api/proxies', { ...form.value, name: form.value.name.trim(), listen_addr: form.value.listen_addr.trim(), target_addr: form.value.target_addr.trim() });
     createdId.value = response.data.id;
+    // The backend reports a failing auto-start as start_error on the 201 response.
+    startError.value = response.data.start_error || '';
     step.value = 3;
     await store.fetchProxies();
   } catch { failed.value = true; }
@@ -71,6 +74,7 @@ const diagnose = async () => {
       <template v-else>
         <h2 class="text-xl font-semibold">{{ t('setup.saved') }}</h2>
         <p>{{ t('setup.savedHint') }}</p>
+        <div v-if="startError" class="data-health data-health--stale" role="alert">{{ t('setup.startError', { error: startError }) }}</div>
         <p>{{ t('setup.probeHint') }}</p>
         <div class="flex flex-wrap gap-3">
           <button v-if="auth.hasPermission('system:view')" type="button" class="workspace-action" :disabled="busy" @click="diagnose">{{ t('setup.diagnose') }}</button>

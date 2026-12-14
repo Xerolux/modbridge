@@ -3,7 +3,7 @@ import { createI18n } from 'vue-i18n';
 // German translations (default)
 const de = {
   onlineUpdate: { hint: 'Updates herunterladen, per SHA256 prüfen und installieren. Der Dienst startet anschließend neu. Die Installation benötigt Schreibrechte am Programmverzeichnis und einen Dienstmanager mit automatischem Neustart; Docker-Images bitte über die Containerverwaltung aktualisieren.', verified: 'Update abgeschlossen: Die neue Version läuft.', timeout: 'Die neue Version konnte noch nicht bestätigt werden. Prüfe den Dienst und dessen Neustart-Konfiguration, bevor du erneut installierst.' },
-  setup: {"title":"Ersten Proxy einrichten","progress":"Einrichtungsschritte","step1":"Verbindung","step2":"Prüfen","step3":"Diagnose","name":"Name","listen":"Lokale Listen-Adresse","target":"Zielgerät","addressHint":"Host und Port angeben, z. B. 192.168.1.100:502 oder [::1]:502. Für die lokale Adresse ist auch :5020 möglich.","next":"Weiter","back":"Zurück","review":"Verbindung prüfen","disabledHint":"Der Proxy wird zunächst deaktiviert gespeichert. Dadurch startet noch kein Datenverkehr zum Gerät.","save":"Proxy speichern","saved":"Proxy wurde gespeichert","savedHint":"Aktiviere und starte den Proxy anschließend unter Steuerung, wenn die Verbindung bereit ist.","probeHint":"Die Diagnose öffnet nur eine TCP-Verbindung zu diesem Ziel. Sie liest oder schreibt keine Modbus-Register.","diagnose":"Zielverbindung prüfen","finish":"Zur Steuerung","reachable":"TCP-Verbindung erfolgreich. Die Modbus-Kommunikation wurde noch nicht geprüft.","unreachable":"Ziel derzeit nicht erreichbar.","diagnosisHint":"Prüfe Zieladresse, Port, Netzwerkverbindung und Firewall. Du kannst den Test erneut ausführen."},
+  setup: {"title":"Ersten Proxy einrichten","progress":"Einrichtungsschritte","step1":"Verbindung","step2":"Prüfen","step3":"Diagnose","name":"Name","listen":"Lokale Listen-Adresse","target":"Zielgerät","addressHint":"Host und Port angeben, z. B. 192.168.1.100:502 oder [::1]:502. Für die lokale Adresse ist auch :5020 möglich.","next":"Weiter","back":"Zurück","review":"Verbindung prüfen","disabledHint":"Der Proxy wird zunächst deaktiviert gespeichert. Dadurch startet noch kein Datenverkehr zum Gerät.","save":"Proxy speichern","saved":"Proxy wurde gespeichert","savedHint":"Aktiviere und starte den Proxy anschließend unter Steuerung, wenn die Verbindung bereit ist.","startError":"Der Proxy wurde gespeichert, aber der automatische Start ist fehlgeschlagen: {error}","probeHint":"Die Diagnose öffnet nur eine TCP-Verbindung zu diesem Ziel. Sie liest oder schreibt keine Modbus-Register.","diagnose":"Zielverbindung prüfen","finish":"Zur Steuerung","reachable":"TCP-Verbindung erfolgreich. Die Modbus-Kommunikation wurde noch nicht geprüft.","unreachable":"Ziel derzeit nicht erreichbar.","diagnosisHint":"Prüfe Zieladresse, Port, Netzwerkverbindung und Firewall. Du kannst den Test erneut ausführen."},
   workspace: {"loading":"Daten werden geladen","loadingHint":"Die Verbindung zum Server wird hergestellt.","failed":"Daten konnten nicht geladen werden","failureHint":"Prüfe die Verbindung und versuche es erneut. Vorhandene Daten bleiben erhalten.","empty":"Keine Einträge","emptyHint":"Es liegen noch keine Daten vor oder keine Einträge passen zur Suche.","retry":"Aktualisieren","refreshing":"Wird aktualisiert …","stale":"Aktualisierung fehlgeschlagen · angezeigte Daten können veraltet sein","reconnecting":"Live-Verbindung unterbrochen · Wiederverbindung läuft","ready":"Daten verfügbar","lastSuccess":"Zuletzt erfolgreich:","search":"Einträge durchsuchen","setup":"Proxy einrichten"},
   navigation: {
     loading: 'Seite wird geladen …',
@@ -188,7 +188,20 @@ const de = {
     rateLimiting: 'Rate-Limiting',
     ipWhitelist: 'IP-Whitelist',
     ipBlacklist: 'IP-Blacklist',
-    emailAlerts: 'E-Mail-Benachrichtigungen'
+    emailAlerts: 'E-Mail-Benachrichtigungen',
+    logsDownloaded: 'Logs heruntergeladen',
+    logsDownloadFailed: 'Logs konnten nicht heruntergeladen werden',
+    allProxiesStarted: 'Alle Proxies gestartet',
+    startProxiesFailed: 'Proxies konnten nicht gestartet werden',
+    allProxiesStopped: 'Alle Proxies gestoppt',
+    stopProxiesFailed: 'Proxies konnten nicht gestoppt werden',
+    allProxiesRestarted: 'Alle Proxies neu gestartet',
+    restartProxiesFailed: 'Proxies konnten nicht neu gestartet werden',
+    portsInUseCount: '{count} Port(s) belegt',
+    checkPortsFailed: 'Ports konnten nicht geprüft werden',
+    releasePortConfirm: 'Prozess {process} (PID: {pid}) auf Port {port} beenden?',
+    portReleased: 'Prozess {pid} beendet, Port {port} freigegeben',
+    releasePortFailed: 'Port konnte nicht freigegeben werden'
   },
 
   // Update
@@ -208,6 +221,7 @@ const de = {
     installFailed: 'Update fehlgeschlagen: {error}',
     checkFailed: 'Update-Check fehlgeschlagen. Internetverbindung prüfen.',
     alreadyRunning: 'Update läuft bereits.',
+    selfUpdateUnavailable: 'Diese ModBridge-Instanz (z. B. Home Assistant Add-on) kann ihr eigenes Binary nicht ersetzen. Bitte über den Add-on-Store bzw. die Paketverwaltung aktualisieren.',
     state: {
       idle: 'Bereit',
       checking: 'Prüfe…',
@@ -266,6 +280,7 @@ const de = {
     fetchProxiesFailed: 'Proxies konnten nicht geladen werden',
     proxyUpdated: 'Proxy aktualisiert',
     proxyCreated: 'Proxy erstellt',
+    startErrorWarning: 'Proxy erstellt, aber der automatische Start ist fehlgeschlagen: {error}',
     proxyDeleted: 'Proxy gelöscht',
     controlCommandSent: 'Proxy-Befehl „{action}" gesendet',
     allControlCommandSent: 'Befehl „{action}" an alle Proxies gesendet',
@@ -557,10 +572,37 @@ const de = {
 
   // Logs view
   logs: {
+    badge: 'System Logs',
+    title: 'Systemlogs',
     refresh: 'Aktualisieren',
     loading: 'Logs werden geladen…',
     emptyTitle: 'Keine Logs vorhanden',
-    emptyHint: 'Es wurden noch keine Log-Einträge empfangen.'
+    emptyHint: 'Es wurden noch keine Log-Einträge empfangen.',
+    autoScroll: 'Auto-Scroll',
+    autoScrollEnable: 'Auto-Scroll aktivieren',
+    autoScrollDisable: 'Auto-Scroll deaktivieren',
+    reload: 'Logs neu laden'
+  },
+
+  // Audit view
+  audit: {
+    title: 'Audit-Log',
+    exportJson: 'JSON exportieren',
+    refresh: 'Aktualisieren',
+    colTimestamp: 'Zeitstempel',
+    colUser: 'Benutzer',
+    colAction: 'Aktion',
+    colResource: 'Ressource',
+    colIp: 'IP',
+    colMac: 'MAC',
+    colStatus: 'Status',
+    colDetails: 'Details',
+    system: 'System',
+    statusSuccess: 'Erfolg',
+    statusFailed: 'Fehlgeschlagen',
+    exported: 'Audit-Logs exportiert',
+    exportError: 'Export der Audit-Logs fehlgeschlagen',
+    loadFailed: 'Audit-Logs konnten nicht geladen werden'
   },
 
   // Devices view
@@ -596,7 +638,8 @@ const de = {
     sortNameDesc: 'Name (Z-A)',
     sortIpAsc: 'IP (A-Z)',
     sortConnectionsDesc: 'Verbindungen (Höchste)',
-    sortFirstSeenDesc: 'Zuerst gesehen'
+    sortFirstSeenDesc: 'Zuerst gesehen',
+    exportCapNote: 'Export enthält maximal die letzten 100 Einträge.'
   },
 
   // Users view
@@ -729,7 +772,7 @@ const de = {
 // English translations
 const en = {
   onlineUpdate: { hint: 'Download, verify SHA256 checksums and install updates. The service then restarts. Installation requires a writable program directory and a service manager with automatic restart; update Docker images through your container manager.', verified: 'Update completed: The new version is running.', timeout: 'The new version could not be confirmed yet. Check the service and its restart configuration before installing again.' },
-  setup: {"title":"Set up your first proxy","progress":"Setup steps","step1":"Connection","step2":"Review","step3":"Diagnostics","name":"Name","listen":"Local listen address","target":"Target device","addressHint":"Enter a host and port, e.g. 192.168.1.100:502 or [::1]:502. The local address also accepts :5020.","next":"Continue","back":"Back","review":"Review connection","disabledHint":"The proxy is initially saved disabled. No device traffic starts yet.","save":"Save proxy","saved":"Proxy saved","savedHint":"Enable and start the proxy under Control when the connection is ready.","probeHint":"Diagnostics opens only a TCP connection to this target. It does not read or write Modbus registers.","diagnose":"Test target connection","finish":"Open Control","reachable":"TCP connection succeeded. Modbus communication has not been tested.","unreachable":"Target is currently unreachable.","diagnosisHint":"Check the target address, port, network connection and firewall. You can run the test again."},
+  setup: {"title":"Set up your first proxy","progress":"Setup steps","step1":"Connection","step2":"Review","step3":"Diagnostics","name":"Name","listen":"Local listen address","target":"Target device","addressHint":"Enter a host and port, e.g. 192.168.1.100:502 or [::1]:502. The local address also accepts :5020.","next":"Continue","back":"Back","review":"Review connection","disabledHint":"The proxy is initially saved disabled. No device traffic starts yet.","save":"Save proxy","saved":"Proxy saved","savedHint":"Enable and start the proxy under Control when the connection is ready.","startError":"The proxy was saved, but auto-start failed: {error}","probeHint":"Diagnostics opens only a TCP connection to this target. It does not read or write Modbus registers.","diagnose":"Test target connection","finish":"Open Control","reachable":"TCP connection succeeded. Modbus communication has not been tested.","unreachable":"Target is currently unreachable.","diagnosisHint":"Check the target address, port, network connection and firewall. You can run the test again."},
   workspace: {"loading":"Loading data","loadingHint":"Connecting to the server.","failed":"Could not load data","failureHint":"Check your connection and try again. Existing data is preserved.","empty":"No entries","emptyHint":"No data is available yet or no entries match your search.","retry":"Refresh","refreshing":"Refreshing …","stale":"Refresh failed · displayed data may be out of date","reconnecting":"Live connection interrupted · reconnecting","ready":"Data available","lastSuccess":"Last successful update:","search":"Search entries","setup":"Set up proxy"},
   navigation: {
     loading: 'Loading page …',
@@ -914,7 +957,20 @@ const en = {
     rateLimiting: 'Rate Limiting',
     ipWhitelist: 'IP Whitelist',
     ipBlacklist: 'IP Blacklist',
-    emailAlerts: 'Email Alerts'
+    emailAlerts: 'Email Alerts',
+    logsDownloaded: 'Logs downloaded',
+    logsDownloadFailed: 'Failed to download logs',
+    allProxiesStarted: 'All proxies started',
+    startProxiesFailed: 'Failed to start proxies',
+    allProxiesStopped: 'All proxies stopped',
+    stopProxiesFailed: 'Failed to stop proxies',
+    allProxiesRestarted: 'All proxies restarted',
+    restartProxiesFailed: 'Failed to restart proxies',
+    portsInUseCount: '{count} port(s) in use',
+    checkPortsFailed: 'Failed to check ports',
+    releasePortConfirm: 'Kill process {process} (PID: {pid}) on port {port}?',
+    portReleased: 'Process {pid} killed, port {port} released',
+    releasePortFailed: 'Failed to release port'
   },
 
   // Update
@@ -934,6 +990,7 @@ const en = {
     installFailed: 'Update failed: {error}',
     checkFailed: 'Update check failed. Check internet connection.',
     alreadyRunning: 'Update already running.',
+    selfUpdateUnavailable: 'This ModBridge instance (e.g. a Home Assistant add-on) cannot replace its own binary. Please update through the add-on store / package manager instead.',
     state: {
       idle: 'Ready',
       checking: 'Checking…',
@@ -992,6 +1049,7 @@ const en = {
     fetchProxiesFailed: 'Failed to fetch proxies',
     proxyUpdated: 'Proxy updated',
     proxyCreated: 'Proxy created',
+    startErrorWarning: 'Proxy created, but auto-start failed: {error}',
     proxyDeleted: 'Proxy deleted',
     controlCommandSent: 'Proxy "{action}" command sent',
     allControlCommandSent: 'All proxies "{action}" command sent',
@@ -1283,10 +1341,37 @@ const en = {
 
   // Logs view
   logs: {
+    badge: 'System Logs',
+    title: 'System Logs',
     refresh: 'Refresh',
     loading: 'Loading logs…',
     emptyTitle: 'No logs available',
-    emptyHint: 'No log entries have been received yet.'
+    emptyHint: 'No log entries have been received yet.',
+    autoScroll: 'Auto-Scroll',
+    autoScrollEnable: 'Enable auto-scroll',
+    autoScrollDisable: 'Disable auto-scroll',
+    reload: 'Reload logs'
+  },
+
+  // Audit view
+  audit: {
+    title: 'Audit Log',
+    exportJson: 'Export JSON',
+    refresh: 'Refresh',
+    colTimestamp: 'Timestamp',
+    colUser: 'User',
+    colAction: 'Action',
+    colResource: 'Resource',
+    colIp: 'IP',
+    colMac: 'MAC',
+    colStatus: 'Status',
+    colDetails: 'Details',
+    system: 'System',
+    statusSuccess: 'Success',
+    statusFailed: 'Failed',
+    exported: 'Audit logs exported',
+    exportError: 'Failed to export logs',
+    loadFailed: 'Failed to load audit logs'
   },
 
   // Devices view
@@ -1322,7 +1407,8 @@ const en = {
     sortNameDesc: 'Name (Z-A)',
     sortIpAsc: 'IP (A-Z)',
     sortConnectionsDesc: 'Connections (Peak)',
-    sortFirstSeenDesc: 'First seen'
+    sortFirstSeenDesc: 'First seen',
+    exportCapNote: 'Export contains at most the last 100 entries.'
   },
 
   // Users view
