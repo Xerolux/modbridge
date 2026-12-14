@@ -6,12 +6,12 @@
 package manager
 
 import (
-	"net"
 	"sync"
 	"testing"
 	"time"
 
 	"modbridge/pkg/config"
+	"modbridge/pkg/proxy"
 )
 
 // TestReloadReplacesProxiesWithCurrentConfig verifies that Reload drops
@@ -139,8 +139,8 @@ func TestReloadConcurrentWithInitialize(t *testing.T) {
 // TestOverlappingReloadsLeaveOnlyFinalSetRunning forces two Reload calls to
 // overlap: the first is held between its stop phase and its map swap via the
 // test hook while the second completes against a newer config. Only the
-// final set may be left running; no instance of the superseded set may keep
-// its listener.
+// final set may be left running; the instance the first Reload started must
+// have been stopped by the one that superseded it.
 func TestOverlappingReloadsLeaveOnlyFinalSetRunning(t *testing.T) {
 	m, cfgMgr := newPersistTestManager(t)
 
@@ -148,7 +148,7 @@ func TestOverlappingReloadsLeaveOnlyFinalSetRunning(t *testing.T) {
 		ID:         "overlap",
 		Name:       "Overlap",
 		ListenAddr: freeListenAddr(t),
-		TargetAddr: "192.168.178.196:502",
+		TargetAddr: refusingTarget,
 		Enabled:    true,
 	}
 	if err := m.AddProxy(initial, true); err != nil {
@@ -167,10 +167,24 @@ func TestOverlappingReloadsLeaveOnlyFinalSetRunning(t *testing.T) {
 		t.Fatalf("config update failed: %v", err)
 	}
 
+	// Every Reload calls the hook once its old instances are stopped and
+	// before it swaps in the new set. The first call is held so the second
+	// Reload queues up behind it; each call records the set it just stopped.
+	var mu sync.Mutex
+	var stoppedSets []map[string]*proxy.ProxyInstance
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
 	hookReloadAfterStop = func() {
+		m.mu.RLock()
+		set := make(map[string]*proxy.ProxyInstance, len(m.proxies))
+		for id, p := range m.proxies {
+			set[id] = p
+		}
+		m.mu.RUnlock()
+		mu.Lock()
+		stoppedSets = append(stoppedSets, set)
+		mu.Unlock()
 		once.Do(func() {
 			close(reached)
 			<-release
@@ -224,10 +238,21 @@ func TestOverlappingReloadsLeaveOnlyFinalSetRunning(t *testing.T) {
 		t.Errorf("final instance status = %q, want Running", p.Stats.GetStatus())
 	}
 
-	// No superseded instance may keep its listener.
-	if conn, err := net.DialTimeout("tcp", first, 500*time.Millisecond); err == nil {
-		conn.Close()
-		t.Errorf("superseded instance from the first Reload still listens on %s", first)
+	// The port of a superseded instance cannot be probed: nothing listens on
+	// it, but the kernel hands a released port out again, on a shared runner
+	// also to the other test binaries. The instances themselves are checked.
+	mu.Lock()
+	sets := stoppedSets
+	mu.Unlock()
+	if len(sets) != 2 {
+		t.Fatalf("Reload passed the hook %d times, want 2", len(sets))
+	}
+	for i, set := range sets {
+		for id, inst := range set {
+			if got := inst.Stats.GetStatus(); got != "Stopped" {
+				t.Errorf("instance %s, stopped by Reload #%d, has status %q, want Stopped", id, i+1, got)
+			}
+		}
 	}
 }
 
@@ -241,7 +266,7 @@ func TestReloadAfterShutdownDoesNotRestartProxiesOrMonitor(t *testing.T) {
 		ID:         "after-shutdown",
 		Name:       "After Shutdown",
 		ListenAddr: freeListenAddr(t),
-		TargetAddr: "192.168.178.196:502",
+		TargetAddr: refusingTarget,
 		Enabled:    true,
 	}
 	if err := m.AddProxy(cfg, true); err != nil {

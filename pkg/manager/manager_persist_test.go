@@ -30,7 +30,9 @@ func newPersistTestManager(t *testing.T) (*Manager, *config.Manager) {
 	return NewManager(cfgMgr, log, nil), cfgMgr
 }
 
-// freeListenAddr returns a free local address for a proxy to listen on.
+// freeListenAddr returns a free local address for a proxy to listen on. The
+// port is released again right away, so bind it promptly: the kernel hands a
+// released port out again, on a shared runner also to other test binaries.
 func freeListenAddr(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
@@ -40,6 +42,11 @@ func freeListenAddr(t *testing.T) string {
 	defer l.Close()
 	return l.Addr().String()
 }
+
+// refusingTarget is a target that rejects every connection at once. An
+// unreachable address keeps Start() for the whole connect timeout, which only
+// widens the window in which a reserved port sits unused.
+const refusingTarget = "127.0.0.1:1"
 
 // waitForEvent reads events until one of the given type arrives.
 func waitForEvent(t *testing.T, ch chan interface{}, typ string) map[string]interface{} {
@@ -227,7 +234,7 @@ func TestStopAllPersistBlocksHealthMonitorRestart(t *testing.T) {
 			ID:         id,
 			Name:       "Stop All Watch",
 			ListenAddr: freeListenAddr(t),
-			TargetAddr: "192.168.178.196:502",
+			TargetAddr: refusingTarget,
 			Enabled:    true,
 		}
 		if err := m.AddProxy(cfg, true); err != nil {
@@ -291,7 +298,7 @@ func TestStartProxyClearsPausedInConfig(t *testing.T) {
 		ID:         "start-clears-paused",
 		Name:       "Start Clears Paused",
 		ListenAddr: freeListenAddr(t),
-		TargetAddr: "192.168.178.196:502",
+		TargetAddr: refusingTarget,
 		Enabled:    true,
 	}
 	if err := m.AddProxy(cfg, true); err != nil {
@@ -334,7 +341,7 @@ func TestInitializeKeepsPausedProxiesStopped(t *testing.T) {
 		ID:         "init-paused",
 		Name:       "Init Paused",
 		ListenAddr: freeListenAddr(t),
-		TargetAddr: "192.168.178.196:502",
+		TargetAddr: refusingTarget,
 		Enabled:    true,
 		Paused:     true,
 	}
