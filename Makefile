@@ -1,4 +1,4 @@
-.PHONY: ha-app help build test clean run lint coverage bench bench-ci openapi openapi-check fmt vet deps update-deps install dev
+.PHONY: ha-app help build build-frontend build-all build-headless build-headless-all test clean run lint coverage bench bench-ci openapi openapi-check fmt vet deps update-deps install dev
 
 BINARY_NAME=modbridge
 VERSION?=$(shell cat version.txt 2>/dev/null || echo "dev")
@@ -17,7 +17,7 @@ build: build-frontend ## Build the application
 
 build-frontend: ## Build the frontend
 	@echo "Building frontend..."
-	cd frontend && npm install
+	cd frontend && npm ci
 	cd frontend && npm run build
 	rm -rf pkg/web/dist
 	cp -r frontend/dist pkg/web/dist
