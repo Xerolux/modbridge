@@ -1579,15 +1579,21 @@ func isBulkAction(action string) bool {
 	return false
 }
 
-// allProxyIDs lists the IDs of every proxy instance known to the manager, so
-// bulk actions can go through the per-proxy manager methods that persist the
-// enabled state.
+// allProxyIDs lists the IDs of every proxy instance known to the manager
+// except the paused ones, so bulk actions can go through the per-proxy
+// manager methods that persist the enabled state. Starting a proxy clears its
+// pause, so "start all" must leave paused proxies alone like StartAll does.
 func allProxyIDs(proxies []map[string]interface{}) []string {
 	ids := make([]string, 0, len(proxies))
 	for _, p := range proxies {
-		if id, ok := p["id"].(string); ok && id != "" {
-			ids = append(ids, id)
+		id, ok := p["id"].(string)
+		if !ok || id == "" {
+			continue
 		}
+		if paused, _ := p["paused"].(bool); paused {
+			continue
+		}
+		ids = append(ids, id)
 	}
 	return ids
 }

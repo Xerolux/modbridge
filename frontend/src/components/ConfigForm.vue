@@ -451,6 +451,9 @@ const saveProxy = async (proxy, index) => {
   }
 
   if (success) {
+    if (_isNew && store.lastStartError) {
+      toast.add({ severity: 'warn', summary: t('common.warning'), detail: t('control.startErrorWarning', { error: store.lastStartError }), life: 8000 });
+    }
     activeProxyKey.value = null;
     // Refetch to drop transient flags (_isDirty/_isNew) and restore the
     // canonical server state; otherwise the card stays stuck on "Changed".

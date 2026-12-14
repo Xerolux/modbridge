@@ -436,7 +436,7 @@ textarea,
 .p-password-input,
 .p-textarea,
 .p-multiselect,
-.p-chips-input-token input {
+.p-inputchips-input {
   background: var(--bg-input) !important;
   border: 1px solid var(--border-soft) !important;
   color: var(--text-primary) !important;
@@ -448,7 +448,8 @@ textarea,
 .p-inputnumber-input:enabled:focus,
 .p-password-input:enabled:focus,
 .p-dropdown:not(.p-disabled).p-focus,
-.p-multiselect:not(.p-disabled).p-focus {
+.p-multiselect:not(.p-disabled).p-focus,
+.p-inputchips:not(.p-disabled).p-focus .p-inputchips-input {
   border-color: var(--accent-strong) !important;
   box-shadow: 0 0 0 4px var(--accent-tint) !important;
 }

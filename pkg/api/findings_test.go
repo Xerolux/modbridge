@@ -577,6 +577,50 @@ func TestHandleProxyControlStopAllPersistsDisabled(t *testing.T) {
 	}
 }
 
+// TestHandleProxyControlStartAllSkipsPaused verifies that "start all" leaves
+// paused proxies alone: starting a proxy clears its pause, so the bulk action
+// must not resume a proxy the operator deliberately paused.
+func TestHandleProxyControlStartAllSkipsPaused(t *testing.T) {
+	server, cfgMgr, token := newFindingsServer(t, false)
+	for _, id := range []string{"bulk-1", "bulk-2"} {
+		if err := server.mgr.AddProxy(bulkProxyConfig(id), true); err != nil {
+			t.Fatalf("AddProxy(%s): %v", id, err)
+		}
+	}
+	if err := server.mgr.PauseProxy("bulk-2"); err != nil {
+		t.Fatalf("PauseProxy: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/proxies/control", strings.NewReader(`{"action":"start_all"}`))
+	req.AddCookie(&http.Cookie{Name: "session_token", Value: token})
+	w := httptest.NewRecorder()
+	server.handleProxyControl(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("start_all: status = %d (body: %s)", w.Code, w.Body.String())
+	}
+
+	byID := make(map[string]config.ProxyConfig)
+	for _, pc := range cfgMgr.Get().Proxies {
+		byID[pc.ID] = pc
+	}
+	if !byID["bulk-1"].Enabled || byID["bulk-1"].Paused {
+		t.Errorf("bulk-1 config after start_all = enabled %v, paused %v; want enabled and not paused", byID["bulk-1"].Enabled, byID["bulk-1"].Paused)
+	}
+	if !byID["bulk-2"].Paused {
+		t.Error("start_all cleared the pause of bulk-2; a proxy the operator paused must stay paused")
+	}
+
+	for id, want := range map[string]string{"bulk-1": "Running", "bulk-2": "Stopped"} {
+		p, ok := server.mgr.GetProxyInstance(id)
+		if !ok {
+			t.Fatalf("proxy %s missing from the manager", id)
+		}
+		if got := p.Stats.GetStatus(); got != want {
+			t.Errorf("proxy %s status after start_all = %q, want %q", id, got, want)
+		}
+	}
+}
+
 // --- Finding 3: import/rollback must not leave ghost instances ---
 
 func proxyIDsOf(proxies []map[string]interface{}) []string {

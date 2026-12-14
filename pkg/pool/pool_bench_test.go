@@ -50,6 +50,23 @@ func BenchmarkPoolGetFastPath(b *testing.B) {
 	}
 }
 
+// BenchmarkPoolGetFastPathNoDeadline is the fast path with a caller context
+// that carries no deadline: the pool must answer from its idle connection
+// without deriving a wait context or timer for it.
+func BenchmarkPoolGetFastPathNoDeadline(b *testing.B) {
+	p := benchPool(b)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		conn, err := p.Get(context.Background())
+		if err != nil {
+			b.Fatalf("get: %v", err)
+		}
+		conn.Close()
+	}
+}
+
 // BenchmarkPoolGetFastPathParallel is the same fast path under contention from
 // several goroutines, as with multiple proxy clients sharing a pool.
 func BenchmarkPoolGetFastPathParallel(b *testing.B) {

@@ -61,6 +61,8 @@
           <template #body="{ data }">
             <InputText
               v-model="data.name"
+              @focus="editingIp = data.ip"
+              @blur="editingIp = null"
               @change="updateDeviceName(data)"
               class="w-full"
             />
@@ -270,23 +272,21 @@ const mapDevice = (device) => ({
   lastSeen: device.last_connect,
 });
 
-// Merge the fresh server rows with the current list: reuse the existing object
-// for unchanged devices so the 15 s auto-refresh does not wipe in-progress
-// inline edits (the name InputText saves on change).
+// The row object of a known device is kept and updated in place: the name
+// InputText binds to it and saves on change, so the 15 s auto-refresh must
+// neither swap the object nor overwrite a name that is being edited or saved.
+const editingIp = ref(null);
+const savingIps = new Set();
+
 const mergeDevices = (incoming) => {
   const prevByIp = new Map(devices.value.map(d => [d.ip, d]));
   return incoming.map(raw => {
     const prev = prevByIp.get(raw.ip);
     if (!prev) return mapDevice(raw);
-    const next = mapDevice(raw);
-    if (prev.name === next.name &&
-        prev.mac === next.mac &&
-        prev.connectionCount === next.connectionCount &&
-        prev.firstSeen === next.firstSeen &&
-        prev.lastSeen === next.lastSeen) {
-      return prev;
-    }
-    return next;
+    const name = prev.name;
+    Object.assign(prev, mapDevice(raw));
+    if (raw.ip === editingIp.value || savingIps.has(raw.ip)) prev.name = name;
+    return prev;
   });
 };
 
@@ -305,6 +305,7 @@ const fetchDevices = async () => {
 };
 
 const updateDeviceName = async (device) => {
+  savingIps.add(device.ip);
   try {
     await axios.put('/api/devices', {
       ip: device.ip,
@@ -313,6 +314,8 @@ const updateDeviceName = async (device) => {
     toast.add({ severity: 'success', summary: t('common.success'), detail: t('devices.nameUpdated'), life: 3000 });
   } catch (e) {
     toast.add({ severity: 'error', summary: t('common.error'), detail: t('devices.nameUpdateError'), life: 3000 });
+  } finally {
+    savingIps.delete(device.ip);
   }
 };
 

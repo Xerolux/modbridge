@@ -29,15 +29,23 @@
     </div>
 
     <SearchField v-model="search" />
-    <PageState :loading="loading" :error="Boolean(error)" @retry="loadLogs" />
-    <div v-if="!loading && !error" class="glass-card rounded-3xl border border-gray-200 dark:border-white/10 overflow-hidden">
+    <PageState v-if="!hasLoaded" loading />
+    <!-- The table stays mounted while a page loads and when a later page fails:
+         DataTable only paginates by totalRecords in lazy mode and resets its
+         page when re-created. -->
+    <PageState v-else-if="error" error @retry="loadLogs" />
+    <div v-if="hasLoaded && (!error || auditLogs.length)" class="glass-card rounded-3xl border border-gray-200 dark:border-white/10 overflow-hidden">
       <DataTable
+        lazy
+        :first="offset"
+        :loading="loading"
         :value="filteredEntries"
         :paginator="true"
         :rows="limit"
         :rowsPerPageOptions="[25, 50, 100]"
         :totalRecords="totalRecords"
         @page="onPage"
+        @sort="onSort"
         stripedRows
         responsiveLayout="scroll"
         class="p-datatable-sm"
@@ -112,7 +120,7 @@
 import SearchField from '../../components/SearchField.vue';
 import PageState from '../../components/PageState.vue';
 import DataHealth from '../../components/DataHealth.vue';
-import { computed, ref, onMounted, onUnmounted } from 'vue';
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import axios from '../../axios.js';
 import DataTable from 'primevue/datatable';
@@ -129,8 +137,36 @@ const auth = useAuthStore();
 
 const auditLogs = ref([]);
 const search = ref('');
-const filteredEntries = computed(() => auditLogs.value.filter(entry => Object.values(entry).some(value => String(value ?? '').toLowerCase().includes(search.value.toLowerCase()))));
+// Sorting applies to the loaded page: the table is lazy, so DataTable only
+// emits the sort event instead of ordering the rows itself.
+const sortField = ref(null);
+const sortOrder = ref(0);
+const onSort = (event) => {
+  sortField.value = event.sortField;
+  sortOrder.value = event.sortOrder;
+};
+const compareEntries = (a, b) => {
+  if (!sortField.value || !sortOrder.value) return 0;
+  const x = a[sortField.value];
+  const y = b[sortField.value];
+  let result;
+  if (typeof x === 'boolean' || typeof y === 'boolean') {
+    result = Number(Boolean(x)) - Number(Boolean(y));
+  } else {
+    result = String(x ?? '').localeCompare(String(y ?? ''));
+  }
+  return result * sortOrder.value;
+};
+const filteredEntries = computed(() => {
+  const term = search.value.toLowerCase();
+  return auditLogs.value
+    .filter(entry => Object.values(entry).some(value => String(value ?? '').toLowerCase().includes(term)))
+    .sort(compareEntries);
+});
 const loading = ref(true);
+// Switches from the initial loading state to the table, which then stays
+// mounted for every following page request.
+const hasLoaded = ref(false);
 const error = ref(null);
 const limit = ref(50);
 const offset = ref(0);
@@ -140,15 +176,27 @@ const toast = useToast();
 // Server-side paging: the API supports offset and limit (≤1000) but returns no
 // total count. A full page means another page may follow, so advertise one
 // extra row; a short page ends the set.
+// Page changes and the auto-refresh can overlap and answer out of order, so
+// only the newest request may update the table.
+let requestSeq = 0;
+
 const fetchPage = async ({ signal } = {}) => {
+  const seq = ++requestSeq;
   try {
     const response = await axios.get(`/api/audit/logs?limit=${limit.value}&offset=${offset.value}`, { signal });
+    if (seq !== requestSeq) return false;
     const rows = response.data || [];
+    // Entries were deleted since this page was shown: step back to the last
+    // page that still has rows instead of presenting an empty page.
+    if (!rows.length && offset.value > 0) {
+      offset.value = Math.max(0, offset.value - limit.value);
+      return fetchPage({ signal });
+    }
     auditLogs.value = rows;
     totalRecords.value = offset.value + (rows.length === limit.value ? rows.length + 1 : rows.length);
     return true;
   } catch (e) {
-    if (!signal) {
+    if (!signal && seq === requestSeq) {
       error.value = e.response?.data || t('audit.loadFailed');
       console.error('Failed to load audit logs:', e);
     }
@@ -166,8 +214,17 @@ const loadLogs = async () => {
   loading.value = true;
   error.value = null;
   await fetchPage();
+  hasLoaded.value = true;
   loading.value = false;
 };
+
+// The search filters the loaded page, so it always starts at the first page.
+watch(search, () => {
+  if (offset.value !== 0) {
+    offset.value = 0;
+    loadLogs();
+  }
+});
 
 const exportLogs = async () => {
   try {

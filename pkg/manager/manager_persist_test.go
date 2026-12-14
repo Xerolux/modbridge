@@ -213,6 +213,152 @@ func TestStopAllPersistPersistsDisabledConfig(t *testing.T) {
 	}
 }
 
+// TestStopAllPersistBlocksHealthMonitorRestart runs the health monitor's
+// restart check in the window between the stops and the persisted config
+// change: the changing marks held by StopAllPersist must keep the monitor
+// from restarting the proxies it just stopped, and a proxy_stopped event
+// must be emitted per proxy.
+func TestStopAllPersistBlocksHealthMonitorRestart(t *testing.T) {
+	m, _ := newPersistTestManager(t)
+
+	ids := []string{"stop-all-watch-1", "stop-all-watch-2"}
+	for _, id := range ids {
+		cfg := config.ProxyConfig{
+			ID:         id,
+			Name:       "Stop All Watch",
+			ListenAddr: freeListenAddr(t),
+			TargetAddr: "192.168.178.196:502",
+			Enabled:    true,
+		}
+		if err := m.AddProxy(cfg, true); err != nil {
+			t.Fatalf("AddProxy(%s) failed: %v", id, err)
+		}
+		if err := m.StartProxy(id); err != nil {
+			t.Fatalf("StartProxy(%s) failed: %v", id, err)
+		}
+	}
+
+	sub := m.GetProxyEventsSubscription()
+	defer m.UnsubscribeProxyEvents(sub)
+
+	// Run the monitor's restart check exactly in the window between the
+	// stops and the persisted Enabled=false.
+	hookStopAllPersistBeforeUpdate = func() {
+		m.checkAndRestartProxies()
+	}
+	defer func() { hookStopAllPersistBeforeUpdate = nil }()
+
+	if err := m.StopAllPersist(); err != nil {
+		t.Fatalf("StopAllPersist failed: %v", err)
+	}
+
+	for _, id := range ids {
+		p, ok := m.GetProxyInstance(id)
+		if !ok {
+			t.Fatalf("proxy %s missing from manager", id)
+		}
+		if p.Stats.GetStatus() != "Stopped" {
+			t.Errorf("proxy %s status after StopAllPersist = %q, want Stopped (health monitor must not restart it)", id, p.Stats.GetStatus())
+		}
+	}
+
+	seen := make(map[string]bool, len(ids))
+	for range ids {
+		ev := waitForEvent(t, sub, "proxy_stopped")
+		proxy, ok := ev["proxy"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("event carries no proxy status: %v", ev)
+		}
+		if id, _ := proxy["id"].(string); id != "" {
+			seen[id] = true
+		}
+	}
+	for _, id := range ids {
+		if !seen[id] {
+			t.Errorf("no proxy_stopped event received for %s", id)
+		}
+	}
+}
+
+// TestStartProxyClearsPausedInConfig verifies that an explicit start clears
+// Paused like the resume action does: a started proxy must not stay marked
+// paused in the config, or the next reload or restart would skip it while it
+// is in fact running.
+func TestStartProxyClearsPausedInConfig(t *testing.T) {
+	m, cfgMgr := newPersistTestManager(t)
+
+	cfg := config.ProxyConfig{
+		ID:         "start-clears-paused",
+		Name:       "Start Clears Paused",
+		ListenAddr: freeListenAddr(t),
+		TargetAddr: "192.168.178.196:502",
+		Enabled:    true,
+	}
+	if err := m.AddProxy(cfg, true); err != nil {
+		t.Fatalf("AddProxy failed: %v", err)
+	}
+	if err := m.PauseProxy(cfg.ID); err != nil {
+		t.Fatalf("PauseProxy failed: %v", err)
+	}
+
+	if err := m.StartProxy(cfg.ID); err != nil {
+		t.Fatalf("StartProxy failed: %v", err)
+	}
+
+	proxies := cfgMgr.Get().Proxies
+	var got *config.ProxyConfig
+	for i := range proxies {
+		if proxies[i].ID == cfg.ID {
+			got = &proxies[i]
+			break
+		}
+	}
+	if got == nil {
+		t.Fatalf("proxy %s missing from config", cfg.ID)
+	}
+	if !got.Enabled {
+		t.Error("config has Enabled=false after StartProxy, want true")
+	}
+	if got.Paused {
+		t.Error("config has Paused=true after StartProxy, want false")
+	}
+}
+
+// TestInitializeKeepsPausedProxiesStopped verifies that Initialize does not
+// start paused proxies and leaves their paused flag persisted, like Reload
+// and StartAll treat them.
+func TestInitializeKeepsPausedProxiesStopped(t *testing.T) {
+	m, cfgMgr := newPersistTestManager(t)
+
+	cfg := config.ProxyConfig{
+		ID:         "init-paused",
+		Name:       "Init Paused",
+		ListenAddr: freeListenAddr(t),
+		TargetAddr: "192.168.178.196:502",
+		Enabled:    true,
+		Paused:     true,
+	}
+	if err := m.AddProxy(cfg, true); err != nil {
+		t.Fatalf("AddProxy failed: %v", err)
+	}
+
+	m.Initialize()
+
+	p, ok := m.GetProxyInstance(cfg.ID)
+	if !ok {
+		t.Fatalf("proxy %s missing after Initialize", cfg.ID)
+	}
+	if p.Stats.GetStatus() != "Stopped" {
+		t.Errorf("paused proxy status after Initialize = %q, want Stopped", p.Stats.GetStatus())
+	}
+
+	for _, pc := range cfgMgr.Get().Proxies {
+		if pc.ID == cfg.ID && !pc.Paused {
+			t.Error("config has Paused=false after Initialize, want the paused flag preserved")
+		}
+	}
+}
+
 // TestUpdateProxyBroadcastsPersistedConfigFields verifies that the
 // proxy_updated event reflects the persisted config, not the pre-update one.
 func TestUpdateProxyBroadcastsPersistedConfigFields(t *testing.T) {

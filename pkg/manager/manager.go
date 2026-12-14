@@ -29,6 +29,17 @@ type Manager struct {
 	deviceTracker *devices.Tracker
 	broadcaster   *EventBroadcaster
 
+	// lifecycleMu serializes Initialize, Reload and Shutdown. Each of them
+	// stops and (re)starts proxies and the health monitor in several phases;
+	// two overlapping operations would interleave those phases, leaving
+	// instances of a superseded set running — their listeners leak and the
+	// final set fails to bind the port.
+	lifecycleMu sync.Mutex
+
+	// shutdown records that Shutdown has run. Afterwards proxies and the
+	// health monitor must not be restarted. Guarded by lifecycleMu.
+	shutdown bool
+
 	// healthMu guards the health monitor lifecycle fields below: Initialize
 	// and Reload both stop and restart the monitor and may run concurrently.
 	healthMu     sync.Mutex
@@ -42,6 +53,16 @@ type Manager struct {
 	// down. The monitor skips every ID listed here.
 	changing map[string]int
 }
+
+// hookReloadAfterStop, when set, runs inside Reload after the old instances
+// have been stopped and before the new set is swapped in. Tests use it to
+// hold one Reload at a known phase; production leaves it nil.
+var hookReloadAfterStop func()
+
+// hookStopAllPersistBeforeUpdate, when set, runs inside StopAllPersist after
+// the proxies have been stopped and before the config update is persisted.
+// Tests use it to run work inside that window; production leaves it nil.
+var hookStopAllPersistBeforeUpdate func()
 
 // NewManager creates a manager with database support.
 func NewManager(cfgMgr *config.Manager, log *logger.Logger, db *database.DB) *Manager {
@@ -105,6 +126,13 @@ func (m *Manager) beginChange(id string) func() {
 
 // Initialize loads config and starts enabled proxies.
 func (m *Manager) Initialize() {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
+	if m.shutdown {
+		return
+	}
+
 	m.stopHealthMonitor()
 
 	cfg := m.cfgMgr.Get()
@@ -113,7 +141,10 @@ func (m *Manager) Initialize() {
 			m.log.Error(pCfg.ID, fmt.Sprintf("Failed to add proxy: %v", err))
 			continue
 		}
-		if pCfg.Enabled {
+		// Paused proxies stay stopped across a restart, like Reload and
+		// StartAll treat them; only an explicit start or resume clears the
+		// flag.
+		if pCfg.Enabled && !pCfg.Paused {
 			if err := m.StartProxy(pCfg.ID); err != nil {
 				m.log.Error(pCfg.ID, fmt.Sprintf("Failed to start proxy: %v", err))
 			}
@@ -131,10 +162,26 @@ func (m *Manager) Initialize() {
 // Use it after the config was replaced wholesale (import, rollback). For
 // single-proxy changes use AddProxy / UpdateProxy / RemoveProxy instead.
 func (m *Manager) Reload() error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
+	if m.shutdown {
+		return nil
+	}
+
 	// Stop the monitor first so it cannot restart proxies that are about to
-	// be replaced, and bring it back once the new set is in place.
+	// be replaced, and bring it back once the new set is in place — but only
+	// if it was running: a Reload on a manager that was never initialized
+	// must not start it.
+	m.healthMu.Lock()
+	wasMonitoring := m.healthCancel != nil
+	m.healthMu.Unlock()
 	m.stopHealthMonitor()
-	defer m.startHealthMonitor()
+	defer func() {
+		if wasMonitoring {
+			m.startHealthMonitor()
+		}
+	}()
 
 	cfg := m.cfgMgr.Get()
 
@@ -153,6 +200,10 @@ func (m *Manager) Reload() error {
 	}
 	m.mu.Unlock()
 	wg.Wait()
+
+	if hookReloadAfterStop != nil {
+		hookReloadAfterStop()
+	}
 
 	// Build fresh instances from the current config outside m.mu and swap the
 	// whole map in one step: omitted IDs disappear, nothing stale survives.
@@ -288,11 +339,15 @@ func (m *Manager) StartProxy(id string) error {
 	}
 
 	// Update enabled state before broadcasting so the event reports the
-	// config that is actually on disk, not the pre-start value.
+	// config that is actually on disk, not the pre-start value. Starting
+	// also clears Paused, like ResumeProxy does: an explicitly started
+	// proxy must not stay marked paused in the config, or the next reload
+	// or restart would skip it while it is in fact running.
 	cfgErr := m.cfgMgr.Update(func(c *config.Config) error {
 		for i, pc := range c.Proxies {
 			if pc.ID == id {
 				c.Proxies[i].Enabled = true
+				c.Proxies[i].Paused = false
 			}
 		}
 		return nil
@@ -625,19 +680,56 @@ func (m *Manager) StopAll() {
 // a restart. Use it for operator-initiated bulk stops; use StopAll for
 // shutdown and reload paths that must not rewrite the config.
 func (m *Manager) StopAllPersist() error {
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.proxies))
+	for id := range m.proxies {
+		ids = append(ids, id)
+	}
+	m.mu.RUnlock()
+
+	// Keep every proxy marked as changing for the whole operation: between a
+	// Stop() and the persisted Enabled=false the health monitor would see
+	// enabled proxies that are not running and restart them.
+	for _, id := range ids {
+		defer m.beginChange(id)()
+	}
+
 	m.StopAll()
 
-	return m.cfgMgr.Update(func(c *config.Config) error {
+	if hookStopAllPersistBeforeUpdate != nil {
+		hookStopAllPersistBeforeUpdate()
+	}
+
+	cfgErr := m.cfgMgr.Update(func(c *config.Config) error {
 		for i := range c.Proxies {
 			c.Proxies[i].Enabled = false
 		}
 		return nil
 	})
+
+	// Broadcast per proxy like StopProxy does, after the persist so the
+	// events report the state that is on disk.
+	for _, id := range ids {
+		m.broadcaster.Broadcast(map[string]interface{}{
+			"type":      "proxy_stopped",
+			"timestamp": time.Now(),
+			"proxy":     m.getProxyStatus(id),
+		})
+	}
+
+	return cfgErr
 }
 
 // Shutdown stops everything the manager owns, including the one-way helpers
-// (health monitor, device tracker). Intended for process exit only.
+// (health monitor, device tracker). Intended for process exit only. After it
+// returns, Reload and Initialize leave the manager alone: nothing restarts
+// proxies or the health monitor.
 func (m *Manager) Shutdown() {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+
+	m.shutdown = true
+
 	m.stopHealthMonitor()
 	m.StopAll()
 
