@@ -96,15 +96,15 @@
                 <p class="text-[var(--text-secondary)] text-sm">{{ $t('control.noResults', { query: searchQuery }) }}</p>
             </div>
 
-            <Tabs v-else value="0">
+            <Tabs v-else v-model:value="activeGroup">
                 <TabList>
-                    <Tab v-for="(group, index) in filteredGroups" :key="group.name" :value="String(index)">
+                    <Tab v-for="group in filteredGroups" :key="group.name" :value="group.name">
                         {{ group.name }}
                         <span class="ml-1.5 text-xs text-[var(--text-muted)]">({{ group.proxies.length }})</span>
                     </Tab>
                 </TabList>
                 <TabPanels>
-                    <TabPanel v-for="(group, index) in filteredGroups" :key="group.name" :value="String(index)">
+                    <TabPanel v-for="group in filteredGroups" :key="group.name" :value="group.name">
                         <VueDraggable
                             :model-value="group.proxies"
                             @update:model-value="onProxyReorder"
@@ -392,7 +392,7 @@
                   <div v-if="proxyLogs.length === 0" class="text-gray-400 dark:text-gray-500">{{ $t('control.noLogs') }}</div>
                   <div v-else class="space-y-1">
                       <div v-for="(log, index) in proxyLogs" :key="index" class="border-b border-gray-200 dark:border-white/5 pb-1">
-                           <span class="text-gray-500 dark:text-gray-400">[{{ formatTime(log.timestamp) }}]</span>
+                           <span class="text-gray-500 dark:text-gray-400">[{{ formatTime(log.timestamp, locale) }}]</span>
                          <span :class="getLogLevelColor(log.level)" class="mx-2 font-bold">{{ log.level }}</span>
                          <span class="text-surface-900 dark:text-white">{{ log.message }}</span>
                      </div>
@@ -428,7 +428,7 @@ import Checkbox from 'primevue/checkbox';
 import ProgressBar from 'primevue/progressbar';
 import CalibrationReport from '../components/CalibrationReport.vue';
 import Select from 'primevue/select';
-import Chips from 'primevue/inputtags';
+import Chips from 'primevue/chips';
 import Tabs from 'primevue/tabs';
 import TabList from 'primevue/tablist';
 import Tab from 'primevue/tab';
@@ -441,10 +441,12 @@ import { VueDraggable } from 'vue-draggable-plus';
 import { useEventSource } from '../utils/eventSource';
 import { getLogLevelColor, formatTime } from '../utils/helpers';
 import { useAuthStore } from '../stores/auth';
+import { useAppStore } from '../stores/appStore';
 import { deviceCategories, findDeviceProfile } from '../deviceProfiles';
 
 const auth = useAuthStore();
-const { t, te } = useI18n();
+const appStore = useAppStore();
+const { t, te, locale } = useI18n();
 const proxies = ref([]);
 const loading = ref(true);
 const editMode = ref(false);
@@ -700,6 +702,15 @@ const filteredGroups = computed(() => {
         .filter(group => group.proxies.length > 0);
 });
 
+// Tabs are keyed by group name (not index): if the active group is filtered
+// away, fall back to the first remaining group so a panel always stays active.
+const activeGroup = ref('');
+watch(filteredGroups, (list) => {
+    if (!list.some(group => group.name === activeGroup.value)) {
+        activeGroup.value = list[0]?.name || '';
+    }
+}, { immediate: true });
+
 const applyProxyOrder = (data) => {
     const saved = localStorage.getItem('proxy_order');
     if (!saved) return data;
@@ -744,7 +755,12 @@ const fetchProxies = async () => {
         if (disposed) return;
         loadFailed.value = false;
         lastSuccess.value = new Date();
-        if (!disposed) proxies.value = applyProxyOrder(normalizeProxyList(res.data));
+        if (!disposed) {
+            proxies.value = applyProxyOrder(normalizeProxyList(res.data));
+            // Mirror into the store so the sidebar counters stay current
+            // (Layout.vue reads appStore.proxies).
+            appStore.setProxies(proxies.value);
+        }
     } catch (e) {
         if (!disposed) loadFailed.value = true;
     }
@@ -769,6 +785,8 @@ const flushProxyUpdates = () => {
     pendingProxyUpdates.clear();
     pendingProxyRemovals.clear();
     proxyBatchFrame = null;
+    // SSE-driven changes also belong in the store (sidebar counters).
+    appStore.setProxies(proxies.value);
 };
 
 const scheduleProxyFlush = () => {
@@ -837,6 +855,10 @@ onUnmounted(() => {
     disposed = true;
     pendingTimers.forEach(clearTimeout);
     pendingTimers.length = 0;
+    if (calibrationTimer) {
+        clearInterval(calibrationTimer);
+        calibrationTimer = null;
+    }
     if (watchdogTimer) clearInterval(watchdogTimer);
     if (unwatchConnectedLive) unwatchConnectedLive();
     if (unwatchConnected) unwatchConnected();
@@ -869,8 +891,15 @@ const saveProxy = async () => {
             await axios.put('/api/proxies', proxyForm.value);
             toast.add({ severity: 'success', summary: t('common.success'), detail: t('control.proxyUpdated'), life: 3000 });
         } else {
-            await axios.post('/api/proxies', proxyForm.value);
-            toast.add({ severity: 'success', summary: t('common.success'), detail: t('control.proxyCreated'), life: 3000 });
+            const res = await axios.post('/api/proxies', proxyForm.value);
+            // The proxy is created even when its auto-start fails; the backend
+            // reports that as start_error on the 201 response.
+            const startError = res.data?.start_error;
+            if (startError) {
+                toast.add({ severity: 'warn', summary: t('common.warning'), detail: t('control.startErrorWarning', { error: startError }), life: 8000 });
+            } else {
+                toast.add({ severity: 'success', summary: t('common.success'), detail: t('control.proxyCreated'), life: 3000 });
+            }
         }
         showProxyDialog.value = false;
         await fetchProxies();
@@ -944,6 +973,8 @@ const toggleMenu = (event, proxy) => {
     settingsGroup.items.push({
         label: t('control.testConnection'),
         icon: 'pi pi-search',
+        // Render the busy state: the probe runs for up to a few seconds.
+        disabled: testingProxy.value !== null,
         command: () => testConnectivity(proxy)
     });
 
@@ -979,11 +1010,20 @@ const toggleMenu = (event, proxy) => {
 const openProxyLogs = async (id) => {
     currentProxy.value = proxies.value.find(p => p.id === id);
     try {
-        const res = await axios.get('/api/logs');
+        // The backend filters server-side via GET /api/logs?proxy_id=…; the
+        // client-side filter stays as a safety net in case the server ignores
+        // the parameter.
+        const res = await axios.get('/api/logs', { params: { proxy_id: id } });
         proxyLogs.value = res.data.filter(log => log.proxy_id === id);
     } catch (e) {
-        console.error("Failed to fetch logs", e);
-        proxyLogs.value = [];
+        // Fallback: unfiltered fetch, filter locally.
+        try {
+            const res = await axios.get('/api/logs');
+            proxyLogs.value = res.data.filter(log => log.proxy_id === id);
+        } catch (e2) {
+            console.error("Failed to fetch logs", e2);
+            proxyLogs.value = [];
+        }
     }
     showLogsDialog.value = true;
 };
@@ -1020,7 +1060,9 @@ const controlAllProxies = async (action) => {
 const testConnectivity = async (proxy) => {
     testingProxy.value = proxy.id;
     try {
-        const res = await axios.get('/api/system/diagnostics/connectivity');
+        // Scope the probe to this proxy — without proxy_id the backend dials
+        // every configured target.
+        const res = await axios.get('/api/system/diagnostics/connectivity', { params: { proxy_id: proxy.id } });
         const proxyConnStatus = res.data[proxy.id];
         if (proxyConnStatus) {
             connectionStatus.value = { ...connectionStatus.value, [proxy.id]: proxyConnStatus };

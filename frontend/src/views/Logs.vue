@@ -14,7 +14,7 @@ const loadError = ref(false);
 const lastSuccess = ref(null);
 let disposed = false;
 const filteredLogs = computed(() => logs.value.filter(log => `${log.level} ${log.proxy_id} ${log.message}`.toLowerCase().includes(search.value.toLowerCase())));
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const isConnected = ref(false);
 const autoScroll = ref(localStorage.getItem('logsAutoScroll') !== 'false');
 const logsContainer = ref(null);
@@ -105,13 +105,13 @@ watch(logs, (newVal) => {
         <div class="space-y-3">
           <div class="inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs uppercase tracking-[0.28em] text-[var(--text-muted)]">
             <i class="pi pi-list"></i>
-            System Logs
+            {{ t('logs.badge') }}
           </div>
           <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h1 class="text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">Systemlogs</h1>
+            <h1 class="text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">{{ t('logs.title') }}</h1>
             <div class="flex items-center gap-1.5 shrink-0">
               <span class="status-dot" :class="isConnected ? 'status-dot--running' : 'status-dot--error'"></span>
-              <span class="text-sm text-[var(--text-muted)]">{{ isConnected ? 'Live' : 'Getrennt' }}</span>
+              <span class="text-sm text-[var(--text-muted)]">{{ isConnected ? t('common.live') : t('common.disconnected') }}</span>
             </div>
           </div>
         </div>
@@ -123,10 +123,10 @@ watch(logs, (newVal) => {
             class="logs-ctrl-btn"
             :class="{ 'logs-ctrl-btn--active': autoScroll }"
             @click="autoScroll = !autoScroll; toggleAutoScroll()"
-            :title="autoScroll ? 'Auto-Scroll deaktivieren' : 'Auto-Scroll aktivieren'"
+            :title="autoScroll ? t('logs.autoScrollDisable') : t('logs.autoScrollEnable')"
           >
             <i :class="autoScroll ? 'pi pi-lock' : 'pi pi-lock-open'" class="text-sm"></i>
-            <span>Auto-Scroll</span>
+            <span>{{ t('logs.autoScroll') }}</span>
             <span class="logs-ctrl-dot" :class="autoScroll ? 'logs-ctrl-dot--on' : 'logs-ctrl-dot--off'"></span>
           </button>
 
@@ -135,7 +135,7 @@ watch(logs, (newVal) => {
             type="button"
             class="logs-ctrl-btn"
             @click="fetchInitialLogs"
-            title="Logs neu laden"
+            :title="t('logs.reload')"
           >
             <i class="pi pi-refresh text-sm"></i>
             <span>{{ t('logs.refresh') }}</span>
@@ -159,7 +159,7 @@ watch(logs, (newVal) => {
         :key="index"
         class="log-row"
       >
-        <span class="log-time">{{ formatDateTime(log.timestamp) }}</span>
+        <span class="log-time">{{ formatDateTime(log.timestamp, locale) }}</span>
         <span :class="getLogLevelColor(log.level)" class="log-level">{{ log.level }}</span>
         <span class="log-source">{{ log.proxy_id || 'SYSTEM' }}</span>
         <span class="log-msg">{{ log.message }}</span>

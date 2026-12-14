@@ -325,6 +325,7 @@ func (p *ProxyInstance) Start() error {
 			512,
 			p.refreshForPoller,
 			func(key uint64, unitID uint8, resp []byte) { p.cache.SetForUnit(key, unitID, resp) },
+			p.cache.SetForUnitIfFresh,
 			p.cache.Generation,
 			func(msg string) { p.log.Debug(p.ID, msg) },
 		)
@@ -793,6 +794,14 @@ func (p *ProxyInstance) handleSplitRead(reqFrame []byte) ([]byte, error) {
 		return modbus.CreateExceptionResponse(reqFrame, modbus.ExceptionIllegalDataValue), nil
 	}
 
+	// A chunked read must not walk past the end of the address space: advancing
+	// the chunk address in uint16 would silently wrap to register 0 and read
+	// the wrong registers. Reject it the way an unsplittable out-of-range read
+	// is rejected by the target.
+	if int(startAddr)+int(quantity) > 0x10000 {
+		return modbus.CreateExceptionResponse(reqFrame, modbus.ExceptionIllegalDataAddress), nil
+	}
+
 	// If quantity is within limits, forward normally
 	if int(quantity) <= p.MaxReadSize {
 		return p.forwardRequestBefore(reqFrame, deadline)
@@ -1117,7 +1126,17 @@ func (p *ProxyInstance) forwardAttemptRTU(rtuReq []byte, unitID, fc byte, txID u
 		return nil, fmt.Errorf("rtu response mismatch: got slave %d fc 0x%02X, want slave %d fc 0x%02X", rtuResp[0], rtuResp[1], unitID, fc)
 	}
 
-	rawConn.Close()
+	// Validate before the socket goes anywhere: a frame that fails its CRC
+	// means a corrupted or desynchronised stream, and returning that
+	// connection to the pool would hand the next request bytes it cannot
+	// parse. The connection is discarded like any other read failure.
+	tcpResp, err := modbus.RTUToTCP(rtuResp, txID)
+	if err != nil {
+		markBroken()
+		rawConn.Close()
+		return nil, fmt.Errorf("rtu-tcp: %w", err)
+	}
 
-	return modbus.RTUToTCP(rtuResp, txID)
+	rawConn.Close() // Returns the connection to the pool
+	return tcpResp, nil
 }

@@ -143,6 +143,10 @@ func (l *Logger) getLogFile(proxyID string) (*logFile, error) {
 		filePath = filepath.Join(l.logDir, "system.log")
 	}
 	filePath = filepath.Clean(filePath)
+	// The proxy ID ends up in the file name, so never write outside the log directory
+	if dir := filepath.Dir(filePath); dir != filepath.Clean(l.logDir) {
+		return nil, fmt.Errorf("invalid log file path for proxy %q", proxyID)
+	}
 
 	f, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
@@ -294,7 +298,7 @@ func (l *Logger) Log(level LogLevel, proxyID, msg string) {
 	}
 
 	// Single critical section:
-	// 1) write file, 2) append ring, 3) snapshot subscribers.
+	// 1) write file, 2) append ring, 3) notify subscribers.
 	l.mu.Lock()
 	if lf, _ := l.getLogFile(proxyID); lf != nil {
 		if jsonBytes, err := json.Marshal(entry); err == nil {
@@ -302,20 +306,17 @@ func (l *Logger) Log(level LogLevel, proxyID, msg string) {
 		}
 	}
 	l.appendRingEntry(entry)
-	subscribers := make([]chan LogEntry, 0, len(l.subscribers))
+	// Deliver while still holding l.mu: Unsubscribe closes the channel under the
+	// same lock, so a send after Unlock could hit a closed channel and panic.
+	// The sends never block (buffered channel with a default branch).
 	for ch := range l.subscribers {
-		subscribers = append(subscribers, ch)
-	}
-	l.mu.Unlock()
-
-	// Broadcast to subscribers (outside of lock)
-	for _, ch := range subscribers {
 		select {
 		case ch <- entry:
 		default:
 			// Drop if channel full to avoid blocking logger
 		}
 	}
+	l.mu.Unlock()
 
 	// Print to stdout for debug
 	fmt.Printf("[%s] [%s] %s: %s\n", entry.Timestamp, entry.Level, entry.ProxyID, entry.Message)

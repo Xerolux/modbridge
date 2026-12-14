@@ -7,6 +7,7 @@ package middleware
 
 import (
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -260,9 +261,9 @@ func TestRateLimiterGetClientIP(t *testing.T) {
 		}
 		req := httptest.NewRequest("GET", "/", nil)
 		req.RemoteAddr = "10.0.0.1:12345"
-		req.Header.Set("X-Forwarded-For", "203.0.113.10, 198.51.100.1")
-		if got := rl.getClientIP(req); got != "198.51.100.1" {
-			t.Fatalf("expected right-most forwarded IP, got %q", got)
+		req.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.1")
+		if got := rl.getClientIP(req); got != "203.0.113.10" {
+			t.Fatalf("expected first untrusted forwarded IP, got %q", got)
 		}
 	})
 
@@ -281,11 +282,127 @@ func TestRateLimiterGetClientIP(t *testing.T) {
 		}
 	})
 
+	t.Run("intermediate trusted proxies skipped", func(t *testing.T) {
+		rl := &RateLimiter{
+			clients: make(map[string]*clientLimiter),
+			rate:    10,
+			burst:   20,
+			trustedProxies: []*net.IPNet{
+				{IP: net.ParseIP("10.0.0.0"), Mask: net.CIDRMask(24, 32)},
+			},
+		}
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "203.0.113.10, 10.0.0.5")
+		if got := rl.getClientIP(req); got != "203.0.113.10" {
+			t.Fatalf("expected address beyond trusted chain, got %q", got)
+		}
+	})
+
+	t.Run("invalid x-forwarded-for entries rejected", func(t *testing.T) {
+		rl := &RateLimiter{
+			clients: make(map[string]*clientLimiter),
+			rate:    10,
+			burst:   20,
+			trustedProxies: []*net.IPNet{
+				{IP: net.ParseIP("10.0.0.0"), Mask: net.CIDRMask(24, 32)},
+			},
+		}
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "not-an-ip, garbage2, 10.0.0.5")
+		if got := rl.getClientIP(req); got != "10.0.0.1" {
+			t.Fatalf("expected trusted peer as fallback, got %q", got)
+		}
+	})
+
+	t.Run("client cannot spoof through untrusted chain", func(t *testing.T) {
+		rl := &RateLimiter{
+			clients:        make(map[string]*clientLimiter),
+			rate:           10,
+			burst:          20,
+			trustedProxies: []*net.IPNet{{IP: net.ParseIP("10.0.0.1"), Mask: net.CIDRMask(32, 32)}},
+		}
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "10.0.0.1:12345"
+		req.Header.Set("X-Forwarded-For", "6.6.6.6, 198.51.100.1")
+		if got := rl.getClientIP(req); got != "198.51.100.1" {
+			t.Fatalf("expected right-most untrusted entry, got %q", got)
+		}
+	})
+
 	t.Run("remote-addr-with-port", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/", nil)
 		req.RemoteAddr = "192.0.2.55:54321"
 		if got := rl.getClientIP(req); got != "192.0.2.55" {
 			t.Fatalf("expected stripped remote address, got %q", got)
+		}
+	})
+}
+
+func TestRateLimiterHAIngressIdentity(t *testing.T) {
+	rl := NewRateLimiter(60, 100)
+
+	t.Run("header ignored when ha ingress disabled", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "172.30.32.2:12345"
+		req.Header.Set("X-Remote-User-Id", "user-a")
+		if got := rl.getClientIP(req); got != "172.30.32.2" {
+			t.Fatalf("expected ingress peer address without MODBRIDGE_HA_INGRESS, got %q", got)
+		}
+	})
+
+	t.Run("header ignored from any other peer", func(t *testing.T) {
+		t.Setenv("MODBRIDGE_HA_INGRESS", "1")
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "192.0.2.1:12345"
+		req.Header.Set("X-Remote-User-Id", "user-a")
+		if got := rl.getClientIP(req); got != "192.0.2.1" {
+			t.Fatalf("expected peer address for non-ingress peer, got %q", got)
+		}
+	})
+
+	t.Run("identity keyed on supervisor header", func(t *testing.T) {
+		t.Setenv("MODBRIDGE_HA_INGRESS", "1")
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "172.30.32.2:12345"
+		req.Header.Set("X-Remote-User-Id", "user-a")
+		if got := rl.getClientIP(req); got != "ha-user:user-a" {
+			t.Fatalf("expected ha-user identity, got %q", got)
+		}
+	})
+
+	t.Run("users get independent buckets", func(t *testing.T) {
+		t.Setenv("MODBRIDGE_HA_INGRESS", "1")
+		single := NewRateLimiter(1, 2)
+		mk := func(user string) *http.Request {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.RemoteAddr = "172.30.32.2:12345"
+			req.Header.Set("X-Remote-User-Id", user)
+			return req
+		}
+		// Exhaust user-a's bucket.
+		for i := 0; i < 2; i++ {
+			if !single.allow(single.getClientIP(mk("user-a"))) {
+				t.Fatalf("request %d for user-a should be allowed", i)
+			}
+		}
+		if single.allow(single.getClientIP(mk("user-a"))) {
+			t.Fatal("user-a bucket should be exhausted")
+		}
+		// user-b must not share user-a's bucket despite the same peer address.
+		if !single.allow(single.getClientIP(mk("user-b"))) {
+			t.Fatal("user-b should be allowed independently of user-a")
+		}
+	})
+
+	t.Run("empty header falls back to peer", func(t *testing.T) {
+		t.Setenv("MODBRIDGE_HA_INGRESS", "1")
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = "172.30.32.2:12345"
+		req.Header.Set("X-Remote-User-Id", "   ")
+		if got := rl.getClientIP(req); got != "172.30.32.2" {
+			t.Fatalf("expected peer fallback for empty identity, got %q", got)
 		}
 	})
 }

@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   NODE_VERSION: '24'
 
 jobs:
@@ -155,7 +155,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -163,8 +163,6 @@ jobs:
 
       - name: Install & build
         working-directory: ./frontend
-        env:
-          VITE_PRIMEVUE_LICENSE: ${{ secrets.VITE_PRIMEVUE_LICENSE }}
         run: npm ci && npm run build && npm run check:budget
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -186,7 +184,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -388,6 +386,8 @@ jobs:
             exit 1
           fi
           echo "$NEW_VERSION" > version.txt
+          sed -i "s/^version: [^\r]*/version: \"${NEW_VERSION}\"/" ha-app/config.yaml
+          sed -i "s/^ARG BUILD_VERSION=[^\r]*/ARG BUILD_VERSION=${NEW_VERSION}/" ha-app/Dockerfile
           echo "version=${NEW_VERSION}" >> $GITHUB_OUTPUT
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
           echo "Releasing ${NEW_VERSION} (${TAG})"
@@ -396,7 +396,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add version.txt
+          git add version.txt ha-app/config.yaml ha-app/Dockerfile
           git diff --cached --quiet || git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} [skip ci]"
           git tag -a "${{ steps.bump.outputs.tag }}" -m "Release ${{ steps.bump.outputs.tag }}"
           git push origin main --follow-tags
@@ -420,7 +420,7 @@ jobs:
           cd release && sha256sum modbridge-* > checksums.txt && ls -lh
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: ${{ steps.bump.outputs.tag }}
           name: "ModBridge ${{ steps.bump.outputs.tag }}"

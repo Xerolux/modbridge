@@ -39,23 +39,41 @@ type PortInfo struct {
 }
 
 // PortManager manages port operations
-type PortManager struct{}
+type PortManager struct {
+	listSockets   func() ([]byte, error)
+	lookupProcess func(pid int) *ProcessInfo
+}
 
 // NewPortManager creates a new port manager
 func NewPortManager() *PortManager {
 	return &PortManager{}
 }
 
-// CheckPort checks if a port is in use
-func (pm *PortManager) CheckPort(port int) *PortInfo {
+func (pm *PortManager) getSocketOutput() []byte {
+	if pm.listSockets != nil {
+		output, _ := pm.listSockets()
+		return output
+	}
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
 		cmd = exec.Command("netstat", "-an")
 	} else {
 		cmd = exec.Command("ss", "-tlnp")
 	}
-
 	output, _ := cmd.Output()
+	return output
+}
+
+func (pm *PortManager) getProcInfo(pid int) *ProcessInfo {
+	if pm.lookupProcess != nil {
+		return pm.lookupProcess(pid)
+	}
+	return getProcessInfo(pid)
+}
+
+// CheckPort checks if a port is in use
+func (pm *PortManager) CheckPort(port int) *PortInfo {
+	output := pm.getSocketOutput()
 
 	pid, listening := findListener(string(output), port)
 	if !listening {
@@ -66,7 +84,7 @@ func (pm *PortManager) CheckPort(port int) *PortInfo {
 		}
 	}
 
-	info := getProcessInfo(pid)
+	info := pm.getProcInfo(pid)
 	return &PortInfo{
 		State:      "LISTEN",
 		IsOpen:     true,
@@ -77,6 +95,45 @@ func (pm *PortManager) CheckPort(port int) *PortInfo {
 	}
 }
 
+// parseListeners parses `ss -tlnp` or `netstat -an` output and returns a map of
+// listening local ports to their PIDs (0 when the output carries no process column).
+func parseListeners(output string) map[int]int {
+	listeners := make(map[int]int)
+	for _, line := range strings.Split(output, "\n") {
+		if !strings.Contains(line, "LISTEN") {
+			continue
+		}
+		port := extractLocalPort(line)
+		if port <= 0 {
+			continue
+		}
+		pid := 0
+		if m := pidPattern.FindStringSubmatch(line); m != nil {
+			if p, err := strconv.Atoi(m[1]); err == nil {
+				pid = p
+			}
+		}
+		if existing, exists := listeners[port]; !exists || (existing == 0 && pid != 0) {
+			listeners[port] = pid
+		}
+	}
+	return listeners
+}
+
+func extractLocalPort(line string) int {
+	for _, field := range strings.Fields(line) {
+		idx := strings.LastIndex(field, ":")
+		if idx < 0 || idx == len(field)-1 {
+			continue
+		}
+		port, err := strconv.Atoi(field[idx+1:])
+		if err == nil && port > 0 && port <= 65535 {
+			return port
+		}
+	}
+	return 0
+}
+
 // findListener scans `ss -tlnp` or `netstat -an` output for a listener on port
 // and returns its PID, if the output carries one.
 //
@@ -84,27 +141,38 @@ func (pm *PortManager) CheckPort(port int) *PortInfo {
 // also matches the listeners on :5020 and :50200, and would report every one of
 // them as occupying port 502.
 func findListener(output string, port int) (pid int, listening bool) {
-	portPattern := regexp.MustCompile(fmt.Sprintf(`:%d(\s|$)`, port))
-
-	for _, line := range strings.Split(output, "\n") {
-		if !strings.Contains(line, "LISTEN") || !portPattern.MatchString(line) {
-			continue
-		}
-		if m := pidPattern.FindStringSubmatch(line); m != nil {
-			if p, err := strconv.Atoi(m[1]); err == nil {
-				pid = p
-			}
-		}
-		return pid, true
-	}
-	return 0, false
+	listeners := parseListeners(output)
+	pid, listening = listeners[port]
+	return pid, listening
 }
 
 // CheckPorts checks multiple ports
 func (pm *PortManager) CheckPorts(ports []int) map[int]*PortInfo {
-	results := make(map[int]*PortInfo)
+	results := make(map[int]*PortInfo, len(ports))
+	if len(ports) == 0 {
+		return results
+	}
+
+	listeners := parseListeners(string(pm.getSocketOutput()))
 	for _, port := range ports {
-		results[port] = pm.CheckPort(port)
+		pid, listening := listeners[port]
+		if !listening {
+			results[port] = &PortInfo{
+				State:  "FREE",
+				IsOpen: false,
+				Port:   port,
+			}
+			continue
+		}
+		info := pm.getProcInfo(pid)
+		results[port] = &PortInfo{
+			State:      "LISTEN",
+			IsOpen:     true,
+			Port:       port,
+			ProcessPID: pid,
+			Process:    info.Process,
+			User:       info.User,
+		}
 	}
 	return results
 }

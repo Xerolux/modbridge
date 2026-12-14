@@ -555,6 +555,7 @@ func TestCalibrationHoldsTheBackgroundPoller(t *testing.T) {
 		},
 		func(key uint64, unitID uint8, resp []byte) {},
 		nil,
+		nil,
 		func(msg string) {},
 	)
 	p.poller.Track(1, 1, modbus.CreateReadRequest(1, 1, 3, 0, 2))

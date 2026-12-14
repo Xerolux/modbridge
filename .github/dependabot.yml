@@ -51,3 +51,47 @@ updates:
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
+    # PrimeVue 5, @primeuix/themes 3 and primeicons 8 switched from MIT to the
+    # proprietary PrimeUI license (requiring per-deployer keys and annual renewal).
+    # Stay on the MIT-licensed v4 / v2 / v7 lines.
+    ignore:
+      - dependency-name: "primevue"
+        versions: [">= 5.0.0"]
+      - dependency-name: "@primeuix/themes"
+        versions: [">= 3.0.0"]
+      - dependency-name: "primeicons"
+        versions: [">= 8.0.0"]
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "Xerolux"
+    labels:
+      - "dependencies"
+      - "docker"
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+
+  - package-ecosystem: "docker"
+    directory: "/ha-app"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/Berlin"
+    open-pull-requests-limit: 5
+    reviewers:
+      - "Xerolux"
+    labels:
+      - "dependencies"
+      - "docker"
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"

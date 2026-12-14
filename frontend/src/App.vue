@@ -9,7 +9,7 @@ import { navigation } from './router/navigation';
 
 const store = useAppStore();
 const toast = useToast();
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const appShellClass = computed(() => [
   store.theme, // 'light' | 'dark' | 'bw'
@@ -43,6 +43,14 @@ watch(
   () => [store.theme, store.accent, store.density, store.reducedMotion],
   applyTheme,
   { immediate: true, deep: true }
+);
+
+watch(
+  locale,
+  (lang) => {
+    document.documentElement.lang = lang;
+  },
+  { immediate: true }
 );
 
 onMounted(() => {
@@ -428,7 +436,7 @@ textarea,
 .p-password-input,
 .p-textarea,
 .p-multiselect,
-.p-chips-input-token input {
+.p-inputchips-input {
   background: var(--bg-input) !important;
   border: 1px solid var(--border-soft) !important;
   color: var(--text-primary) !important;
@@ -440,7 +448,8 @@ textarea,
 .p-inputnumber-input:enabled:focus,
 .p-password-input:enabled:focus,
 .p-dropdown:not(.p-disabled).p-focus,
-.p-multiselect:not(.p-disabled).p-focus {
+.p-multiselect:not(.p-disabled).p-focus,
+.p-inputchips:not(.p-disabled).p-focus .p-inputchips-input {
   border-color: var(--accent-strong) !important;
   box-shadow: 0 0 0 4px var(--accent-tint) !important;
 }

@@ -11,18 +11,14 @@ COPY frontend/ ./
 RUN npm run build
 
 # Build stage for backend
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # Install build dependencies including GCC for CGO/sqlite3
 RUN apk add --no-cache \
-    git \
     ca-certificates \
     tzdata \
     gcc \
-    musl-dev \
-    sqlite-dev \
-    curl \
-    bash
+    musl-dev
 
 WORKDIR /build
 
@@ -48,7 +44,7 @@ RUN VERSION="${VERSION:-$(cat version.txt 2>/dev/null || echo dev)}" && \
     -o modbridge .
 
 # Final stage
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 
 LABEL org.opencontainers.image.title="ModBridge" \
       org.opencontainers.image.description="Modbus TCP Proxy Manager" \
@@ -59,9 +55,7 @@ LABEL org.opencontainers.image.title="ModBridge" \
 RUN apk add --no-cache \
     ca-certificates \
     tzdata \
-    wget \
-    sqlite-libs \
-    curl && \
+    wget && \
     adduser -D -u 1000 -g appuser appuser
 
 WORKDIR /app
@@ -89,6 +83,6 @@ EXPOSE 5020-5030
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/api/health || exit 1
+  CMD sh -c 'PORT="${WEB_PORT##*:}"; PORT="${PORT:-8080}"; wget --no-verbose --tries=1 --spider "http://localhost:${PORT}/api/health"' || exit 1
 
 CMD ["./modbridge"]

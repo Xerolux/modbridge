@@ -17,22 +17,22 @@ export function throttle(func, limit) {
   };
 }
 
-export function formatDate(dateStr) {
+export function formatDate(dateStr, locale = 'de-DE') {
   if (!dateStr) return 'N/A';
   const date = new Date(dateStr);
   if (isNaN(date.getTime())) return dateStr;
-  return date.toLocaleDateString('de-DE', {
+  return date.toLocaleDateString(locale, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
   });
 }
 
-export function formatDateTime(dateStr) {
+export function formatDateTime(dateStr, locale = 'de-DE') {
   if (!dateStr) return 'N/A';
   const date = new Date(dateStr);
   if (isNaN(date.getTime())) return dateStr;
-  return date.toLocaleString('de-DE', {
+  return date.toLocaleString(locale, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -41,11 +41,11 @@ export function formatDateTime(dateStr) {
     second: '2-digit',
   });
 }
-export function formatTime(dateStr) {
+export function formatTime(dateStr, locale = 'de-DE') {
   if (!dateStr) return '';
   const date = new Date(dateStr);
   if (isNaN(date.getTime())) return dateStr;
-  return date.toLocaleString('de-DE', {
+  return date.toLocaleString(locale, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',

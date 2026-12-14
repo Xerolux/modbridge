@@ -114,20 +114,18 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 	}
 	p.mu.Unlock()
 
-	deadline, hasDeadline := ctx.Deadline()
-	if !hasDeadline {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, p.acquireTimeout)
-		defer cancel()
-		deadline, _ = ctx.Deadline()
-	}
-
-	timeout := time.Until(deadline)
-	if timeout < 0 {
-		timeout = 0
-	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	// The timer is created lazily: the fast paths below answer from the pool
+	// without waiting, and starting a timer for them only to stop it again
+	// costs an allocation on every request. It bounds the wait by the pool's
+	// AcquireTimeout even when the caller's context carries a much longer
+	// deadline (the request budget), while a shorter caller deadline still
+	// wins through ctx.Done().
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for {
 		select {
@@ -171,7 +169,7 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			p.size++
 			p.mu.Unlock()
 
-			conn, err := p.factory(ctx)
+			conn, err := p.dialBounded(ctx)
 			if err != nil {
 				p.mu.Lock()
 				p.size--
@@ -192,6 +190,18 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			}, nil
 		}
 		p.mu.Unlock()
+
+		if timer == nil {
+			timer = time.NewTimer(p.acquireTimeout)
+		} else if !timer.Stop() {
+			// The timer fired while a stale connection arriving at the same
+			// instant was drained; re-arm it so the wait stays bounded.
+			select {
+			case <-timer.C:
+			default:
+			}
+			timer.Reset(p.acquireTimeout)
+		}
 
 		select {
 		case <-ctx.Done():
@@ -225,6 +235,19 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			}, nil
 		}
 	}
+}
+
+// dialBounded dials through the factory with the pool's AcquireTimeout applied
+// whenever the caller's context would allow longer; a tighter caller deadline
+// already bounds the dial and is left untouched.
+func (p *Pool) dialBounded(ctx context.Context) (net.Conn, error) {
+	dialCtx := ctx
+	if dl, ok := ctx.Deadline(); !ok || time.Until(dl) > p.acquireTimeout {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, p.acquireTimeout)
+		defer cancel()
+	}
+	return p.factory(dialCtx)
 }
 
 // put returns a connection to the pool.

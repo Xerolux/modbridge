@@ -283,6 +283,7 @@ func TestPollerKeepsRegistersWarm(t *testing.T) {
 		},
 		nil,
 		nil,
+		nil,
 	)
 
 	req := modbus.CreateReadRequest(1, 1, 3, 0, 1)
@@ -322,6 +323,7 @@ func TestPollerDropsIdleRequests(t *testing.T) {
 		func(key uint64, unitID uint8, resp []byte) {},
 		nil,
 		nil,
+		nil,
 	)
 
 	req := modbus.CreateReadRequest(1, 1, 3, 0, 1)
@@ -356,6 +358,7 @@ func TestPollerReportsSlowRounds(t *testing.T) {
 		},
 		func(key uint64, unitID uint8, resp []byte) {},
 		nil,
+		nil,
 		func(msg string) { logged.Add(1) },
 	)
 
@@ -387,6 +390,7 @@ func TestPollerRespectsEntryLimit(t *testing.T) {
 	poller := NewRegisterPoller(time.Hour, time.Hour, 3,
 		func(req []byte) ([]byte, error) { return nil, nil },
 		func(key uint64, unitID uint8, resp []byte) {},
+		nil,
 		nil,
 		nil,
 	)
@@ -479,6 +483,7 @@ func TestPollerDoesNotCacheExceptionResponses(t *testing.T) {
 		func(key uint64, unitID uint8, resp []byte) { stored++ },
 		nil,
 		nil,
+		nil,
 	)
 
 	poller.refreshOne(t.Context(), dueRequest{key: key, unitID: unitID, frame: req})
@@ -512,6 +517,7 @@ func TestPollerRoundSurvivesPanics(t *testing.T) {
 		},
 		func(key uint64, unitID uint8, resp []byte) {},
 		nil,
+		nil,
 		func(msg string) { logged.Store(msg) },
 	)
 	poller.Track(key, unitID, req)
@@ -523,5 +529,83 @@ func TestPollerRoundSurvivesPanics(t *testing.T) {
 	}
 	if logged.Load() == nil {
 		t.Error("panic was not logged")
+	}
+}
+
+// TestPollerFreshStoreRejectsStaleAnswerAfterInvalidation reproduces the race
+// between a client write and the background poller: the write invalidates the
+// unit while the refreshed answer sits between its generation check and its
+// cache store. The pre-write value must not reappear in the cache.
+//
+// The hook models a write landing inside the check-and-store window: it
+// invalidates the unit and reports the pre-invalidation generation, exactly
+// what a check that has already read the old generation sees. A check and store
+// that are not atomic re-cache the stale answer behind this hook; the atomic
+// SetForUnitIfFresh store consults the cache's real generation under one lock
+// and refuses it.
+func TestPollerFreshStoreRejectsStaleAnswerAfterInvalidation(t *testing.T) {
+	cache := NewResponseCache(DefaultResponseCacheConfig())
+
+	frame := modbus.CreateReadRequest(1, 1, modbus.FuncReadHoldingRegisters, 0, 1)
+	key, unitID, ok := modbus.RequestCacheKey(frame)
+	if !ok {
+		t.Fatalf("read request should be cacheable")
+	}
+	staleAnswer, _ := modbus.CreateReadResponse(0, 1, modbus.FuncReadHoldingRegisters, []byte{0xBE, 0xEF})
+
+	poller := NewRegisterPoller(
+		0, // passive: the round below is triggered manually
+		time.Minute,
+		10,
+		func(req []byte) ([]byte, error) { return staleAnswer, nil },
+		cache.SetForUnit,
+		cache.SetForUnitIfFresh,
+		func(uint8) uint64 {
+			cache.InvalidateUnit(unitID)
+			return 0 // the generation the checker had already read
+		},
+		nil,
+	)
+	poller.Track(key, unitID, frame)
+	poller.refreshAll(t.Context())
+
+	if _, hit := cache.Get(key); hit {
+		t.Error("a refreshed answer whose unit was invalidated while it was in flight was cached anyway; a client would be served the pre-write value")
+	}
+}
+
+// TestPollerFreshStoreStoresWhenUnitUnchanged guards the other direction: the
+// atomic fresh store must still store answers for units that were not written
+// to, or the background poller would silently stop warming the cache.
+func TestPollerFreshStoreStoresWhenUnitUnchanged(t *testing.T) {
+	cache := NewResponseCache(DefaultResponseCacheConfig())
+
+	frame := modbus.CreateReadRequest(1, 1, modbus.FuncReadHoldingRegisters, 0, 1)
+	key, unitID, ok := modbus.RequestCacheKey(frame)
+	if !ok {
+		t.Fatalf("read request should be cacheable")
+	}
+	answer, _ := modbus.CreateReadResponse(0, 1, modbus.FuncReadHoldingRegisters, []byte{0x12, 0x34})
+
+	poller := NewRegisterPoller(
+		0,
+		time.Minute,
+		10,
+		func(req []byte) ([]byte, error) { return answer, nil },
+		cache.SetForUnit,
+		cache.SetForUnitIfFresh,
+		cache.Generation,
+		nil,
+	)
+	poller.Track(key, unitID, frame)
+	poller.refreshAll(t.Context())
+
+	resp, hit := cache.Get(key)
+	if !hit {
+		t.Fatal("an unchanged unit's refreshed answer was not cached")
+	}
+	data, err := modbus.ParseReadResponse(resp)
+	if err != nil || len(data) != 2 || data[0] != 0x12 || data[1] != 0x34 {
+		t.Errorf("cached answer = % X (err %v), want the refreshed payload", resp, err)
 	}
 }

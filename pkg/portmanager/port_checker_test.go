@@ -93,3 +93,128 @@ func TestKillProcessRefusesDangerousPIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestParseListeners(t *testing.T) {
+	const windowsNetstatOutput = `
+Active Connections
+
+  Proto  Local Address          Foreign Address        State
+  TCP    0.0.0.0:5020           0.0.0.0:0              LISTENING
+  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING
+  TCP    [::]:9090              [::]:0                 LISTENING
+  TCP    10.0.0.1:5020          10.0.0.2:41234         ESTABLISHED
+`
+	const linuxNetstatOutput = `Proto Recv-Q Send-Q Local Address    Foreign Address  State
+tcp        0      0 0.0.0.0:5020     0.0.0.0:*        LISTEN
+`
+
+	tests := []struct {
+		name   string
+		output string
+		want   map[int]int
+	}{
+		{
+			name:   "ss_tlnp_output",
+			output: ssOutput,
+			want: map[int]int{
+				5020:  1234,
+				50200: 4321,
+				8080:  1234,
+				9090:  777,
+			},
+		},
+		{
+			name:   "windows_netstat_output",
+			output: windowsNetstatOutput,
+			want: map[int]int{
+				5020: 0,
+				8080: 0,
+				9090: 0,
+			},
+		},
+		{
+			name:   "linux_netstat_output",
+			output: linuxNetstatOutput,
+			want: map[int]int{
+				5020: 0,
+			},
+		},
+		{
+			name:   "empty_output",
+			output: "",
+			want:   map[int]int{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseListeners(tc.output)
+			if len(got) != len(tc.want) {
+				t.Fatalf("parseListeners() returned %d ports (%v), want %d (%v)", len(got), got, len(tc.want), tc.want)
+			}
+			for port, wantPID := range tc.want {
+				gotPID, ok := got[port]
+				if !ok {
+					t.Errorf("port %d missing from parsed listeners", port)
+					continue
+				}
+				if gotPID != wantPID {
+					t.Errorf("port %d: pid = %d, want %d", port, gotPID, wantPID)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckPortsRunsCommandOnce(t *testing.T) {
+	calls := 0
+	pm := &PortManager{
+		listSockets: func() ([]byte, error) {
+			calls++
+			return []byte(ssOutput), nil
+		},
+		lookupProcess: func(pid int) *ProcessInfo {
+			return &ProcessInfo{
+				PID:     pid,
+				Process: "proc",
+				User:    "tester",
+			}
+		},
+	}
+
+	ports := []int{502, 5020, 50200, 8080, 9090, 9999}
+	results := pm.CheckPorts(ports)
+
+	if calls != 1 {
+		t.Fatalf("listSockets called %d times, want 1", calls)
+	}
+	if len(results) != len(ports) {
+		t.Fatalf("got %d results, want %d", len(results), len(ports))
+	}
+
+	for _, freePort := range []int{502, 9999} {
+		info := results[freePort]
+		if info == nil {
+			t.Fatalf("port %d: result is nil", freePort)
+		}
+		if info.IsOpen || info.State != "FREE" || info.Port != freePort {
+			t.Errorf("port %d: got %+v, want FREE/IsOpen=false", freePort, info)
+		}
+	}
+
+	wantBusy := map[int]int{
+		5020:  1234,
+		50200: 4321,
+		8080:  1234,
+		9090:  777,
+	}
+	for port, wantPID := range wantBusy {
+		info := results[port]
+		if info == nil {
+			t.Fatalf("port %d: result is nil", port)
+		}
+		if !info.IsOpen || info.State != "LISTEN" || info.Port != port || info.ProcessPID != wantPID || info.Process != "proc" || info.User != "tester" {
+			t.Errorf("port %d: got %+v, want LISTEN/IsOpen=true/PID=%d/Process=proc/User=tester", port, info, wantPID)
+		}
+	}
+}

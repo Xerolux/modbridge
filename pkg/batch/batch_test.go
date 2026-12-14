@@ -580,6 +580,52 @@ func TestOptimizer_SplitGroup_SortOrder(t *testing.T) {
 	}
 }
 
+// TestOptimizer_SplitGroup_OverlappingRanges guards the gap arithmetic: two
+// overlapping ranges make req.Address-(lastReq.Address+lastReq.Quantity) underflow
+// in uint16, which used to look like a gap far beyond the limit and split
+// requests that fit in one batch.
+func TestOptimizer_SplitGroup_OverlappingRanges(t *testing.T) {
+	tests := []struct {
+		name        string
+		requests    []*Request
+		wantBatches int
+	}{
+		{
+			name: "identical ranges",
+			requests: []*Request{
+				{Type: RequestTypeReadHoldingRegisters, SlaveID: 1, Address: 10, Quantity: 20},
+				{Type: RequestTypeReadHoldingRegisters, SlaveID: 1, Address: 10, Quantity: 20},
+			},
+			wantBatches: 1,
+		},
+		{
+			name: "second range inside first",
+			requests: []*Request{
+				{Type: RequestTypeReadHoldingRegisters, SlaveID: 1, Address: 10, Quantity: 20},
+				{Type: RequestTypeReadHoldingRegisters, SlaveID: 1, Address: 15, Quantity: 5},
+			},
+			wantBatches: 1,
+		},
+		{
+			name: "gap beyond the limit still splits",
+			requests: []*Request{
+				{Type: RequestTypeReadHoldingRegisters, SlaveID: 1, Address: 10, Quantity: 20},
+				{Type: RequestTypeReadHoldingRegisters, SlaveID: 1, Address: 40, Quantity: 2},
+			},
+			wantBatches: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			optimizer := NewOptimizer(&BatchConfig{MaxBatchSize: 125, MaxAddressGap: 5})
+			if batches := optimizer.splitGroup(tt.requests); len(batches) != tt.wantBatches {
+				t.Fatalf("got %d batches, want %d", len(batches), tt.wantBatches)
+			}
+		})
+	}
+}
+
 func TestBatcher_SubmitAsync(t *testing.T) {
 	handler := func(ctx context.Context, requests []*Request) []*Response {
 		responses := make([]*Response, len(requests))

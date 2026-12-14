@@ -31,6 +31,19 @@ func NewValidator() *Validator {
 	return &Validator{}
 }
 
+// isSafeID reports whether id consists only of characters that are safe to use
+// in a file name; per-proxy log files are named after the proxy ID.
+func isSafeID(id string) bool {
+	for _, c := range id {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateProxyConfig validates a proxy configuration
 func (v *Validator) ValidateProxyConfig(cfg config.ProxyConfig) error {
 	var errs []error
@@ -40,6 +53,11 @@ func (v *Validator) ValidateProxyConfig(cfg config.ProxyConfig) error {
 		errs = append(errs, &ValidationError{
 			Field:   "id",
 			Message: "cannot be empty",
+		})
+	} else if !isSafeID(cfg.ID) {
+		errs = append(errs, &ValidationError{
+			Field:   "id",
+			Message: "may only contain letters, digits, '_' and '-'",
 		})
 	}
 

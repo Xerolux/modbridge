@@ -17,6 +17,7 @@ const router = useRouter();
 const loading = ref(false);
 
 const handleLogin = async () => {
+  if (loading.value) return;
   loading.value = true;
   error.value = '';
   // Username is always sent. Multi-user is the default mode; the single-user

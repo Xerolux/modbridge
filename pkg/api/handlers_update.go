@@ -7,11 +7,21 @@ package api
 
 import (
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"modbridge/pkg/rbac"
 	"modbridge/pkg/updater"
 )
+
+// haIngressEnabled reports whether the process runs behind the Home Assistant
+// Supervisor ingress proxy (MODBRIDGE_HA_INGRESS=1). In that mode the binary
+// cannot self-update: /app is root-owned while the process runs as appuser,
+// so the UI must hide the install button.
+func haIngressEnabled() bool {
+	return strings.TrimSpace(os.Getenv("MODBRIDGE_HA_INGRESS")) == "1"
+}
 
 // updateCheckResponse is returned by GET /api/update/check.
 type updateCheckResponse struct {
@@ -22,6 +32,7 @@ type updateCheckResponse struct {
 	Arch             string `json:"arch"`
 	LatestVersion    string `json:"latest_version"`
 	UpdateAvailable  bool   `json:"update_available"`
+	SelfUpdate       bool   `json:"self_update"`
 	AssetUnavailable bool   `json:"asset_unavailable,omitempty"`
 	ReleaseNotes     string `json:"release_notes,omitempty"`
 	ReleaseURL       string `json:"release_url,omitempty"`
@@ -49,6 +60,7 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		GoVersion:        s.updater.GoVersion(),
 		OS:               s.updater.OS(),
 		Arch:             s.updater.Arch(),
+		SelfUpdate:       !haIngressEnabled(),
 	}
 	if err != nil {
 		// Surface upstream failures (GitHub API down, rate limited, parse

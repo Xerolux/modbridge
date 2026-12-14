@@ -24,6 +24,10 @@
                 </div>
               </div>
 
+              <div v-if="selfUpdateDisabled" class="mb-3 p-2 rounded-lg bg-blue-500/10 border border-blue-500/30 text-xs text-blue-600 dark:text-blue-400">
+                {{ t('update.selfUpdateUnavailable') }}
+              </div>
+
               <div v-if="updateData.asset_unavailable" class="mb-3 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-600 dark:text-amber-400">
                 {{ t('update.assetUnavailable') }}
               </div>
@@ -38,7 +42,7 @@
 
               <div class="flex flex-wrap gap-2">
                 <Button :label="t('update.checkAgain')" icon="pi pi-refresh" severity="secondary" @click="checkUpdate" :loading="checking" size="small" />
-                <Button v-if="updateData.update_available && !updateData.asset_unavailable" :label="t('update.install')" icon="pi pi-download" @click="confirmInstall" :disabled="updating || checking || checkError" size="small" />
+                <Button v-if="canInstall" :label="t('update.install')" icon="pi pi-download" @click="confirmInstall" :disabled="updating || checking || checkError" size="small" />
                 <a v-if="updateData.release_url" :href="updateData.release_url" target="_blank" rel="noopener" class="text-xs text-purple-600 dark:text-purple-400 hover:underline self-center ml-1">{{ t('update.viewOnGithub') }}</a>
               </div>
 
@@ -58,7 +62,7 @@
           </div>
         </Dialog></div></template>
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useAuthStore } from '../stores/auth';
 import axios from '../axios';
@@ -85,6 +89,12 @@ let pollTimer;
 let targetVersion = sessionStorage.getItem('modbridge_update_target') || '';
 let deadline = Number(sessionStorage.getItem('modbridge_update_deadline')) || 0;
 const formatReleaseDate = iso => new Date(iso).toLocaleDateString(locale.value);
+// The backend reports self_update:false when ModBridge runs where it cannot
+// replace its own binary (e.g. Home Assistant add-on). Absent/true = normal.
+const selfUpdateDisabled = computed(() => updateData.value.self_update === false);
+const canInstall = computed(() =>
+  updateData.value.update_available && !updateData.value.asset_unavailable && !selfUpdateDisabled.value
+);
 const checkUpdate = async () => {
   if (checking.value) return;
   checking.value = true;
@@ -114,9 +124,9 @@ const pollStatus = async () => {
   if (Date.now() > deadline) { updating.value = false; clearPending(); installError.value = t('onlineUpdate.timeout'); return; }
   pollTimer = setTimeout(pollStatus, 1500);
 };
-const confirmInstall = () => { if (!updating.value && !checkError.value) showUpdateDialog.value = true; };
+const confirmInstall = () => { if (!updating.value && !checkError.value && !selfUpdateDisabled.value) showUpdateDialog.value = true; };
 const doInstall = async () => {
-  if (updating.value) return;
+  if (updating.value || selfUpdateDisabled.value) return;
   showUpdateDialog.value = false;
   updating.value = true;
   installError.value = '';

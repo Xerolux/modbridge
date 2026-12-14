@@ -115,10 +115,25 @@ export const useAppStore = defineStore('app', () => {
     }
   };
 
+  // Write a freshly loaded proxy list into the store without a network round
+  // trip. The Control and Dashboard views keep their own lists; mirroring them
+  // here keeps e.g. the sidebar "running / total" counters current.
+  const setProxies = (list) => {
+    proxies.value = applyStoredProxyOrder((Array.isArray(list) ? list : []).map(proxy => ({
+      ...proxy,
+      tags: Array.isArray(proxy.tags) ? proxy.tags.join(', ') : proxy.tags || ''
+    })));
+  };
+
+  // start_error from the last addProxy call: the backend creates the proxy
+  // even when its auto-start fails and reports the reason on the 201 response.
+  const lastStartError = ref('');
   const addProxy = async (proxyData) => {
     isLoading.value = true;
+    lastStartError.value = '';
     try {
-      await axios.post('/api/proxies', proxyData);
+      const res = await axios.post('/api/proxies', proxyData);
+      lastStartError.value = res.data?.start_error || '';
       // Full refetch needed to get the server-assigned ID and canonical state
       await fetchProxies();
       return true;
@@ -212,9 +227,13 @@ export const useAppStore = defineStore('app', () => {
     }
   };
 
-  const exportDeviceHistory = async (format = 'json') => {
+  const exportDeviceHistory = async (format = 'json', deviceIp = '') => {
     try {
-      const res = await axios.get(`/api/devices/history?format=${format}`, {
+      // The handler accepts device_ip alongside format; without device_ip it
+      // exports the history of every device.
+      const params = new URLSearchParams({ format });
+      if (deviceIp) params.set('device_ip', deviceIp);
+      const res = await axios.get(`/api/devices/history?${params}`, {
         responseType: 'blob'
       });
       const url = window.URL.createObjectURL(res.data);
@@ -249,7 +268,9 @@ export const useAppStore = defineStore('app', () => {
      setDensity,
      toggleReducedMotion,
      fetchProxies,
+     setProxies,
      addProxy,
+     lastStartError,
      updateProxy,
      deleteProxy,
      fetchWebPort,
