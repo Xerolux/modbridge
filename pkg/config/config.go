@@ -262,7 +262,8 @@ func (m *Manager) writeConfigFile() error {
 	data = append(data, '\n')
 
 	tmp := m.path + ".tmp"
-	f, err := os.Create(tmp)
+	// 0600: the config holds the admin password hash and mail credentials
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}

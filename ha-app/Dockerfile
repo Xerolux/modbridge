@@ -1,4 +1,4 @@
-FROM alpine:3.24 AS source
+FROM alpine:3.25 AS source
 ADD https://codeload.github.com/Xerolux/modbridge/tar.gz/b34bd3cb4e374e8336de5ee582956a5cecb03820 /tmp/modbridge.tar.gz
 RUN mkdir /source && tar -xzf /tmp/modbridge.tar.gz -C /source --strip-components=1
 
@@ -9,7 +9,7 @@ RUN npm ci
 COPY --from=source /source/frontend/ ./
 RUN npm run build
 
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /source
 COPY --from=source /source/go.mod /source/go.sum ./
@@ -20,7 +20,7 @@ COPY --from=frontend /frontend/dist/ ./pkg/web/dist/
 ARG BUILD_VERSION=3.0.0.10
 RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X main.Version=${BUILD_VERSION}" -o /modbridge .
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata su-exec && adduser -D -u 1000 appuser
 WORKDIR /app
 COPY --from=builder /modbridge /app/modbridge

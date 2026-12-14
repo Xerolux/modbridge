@@ -118,8 +118,13 @@ func requestMeta(r *http.Request) (ip, userAgent string) {
 
 // checkPortAvailable checks if a port is available for binding
 func checkPortAvailable(port string) error {
+	// The validator accepts ":port" and "host:port"; only a bare number needs the colon
+	addr := port
+	if !strings.Contains(addr, ":") {
+		addr = ":" + addr
+	}
 	// Try to create a listener on the port
-	ln, err := net.Listen("tcp", ":"+port)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("port already in use or invalid: %w", err)
 	}
@@ -312,11 +317,20 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	// Pprof endpoints (debug mode only)
 	if os.Getenv("DEBUG") == "true" {
 		debugMW := compose(s.cors.Middleware, s.security.Middleware, s.rateLimiter.Middleware, authMiddleware)
-		mux.Handle("/debug/pprof/", debugMW(pprof.Index))
-		mux.Handle("/debug/pprof/cmdline", debugMW(pprof.Cmdline))
-		mux.Handle("/debug/pprof/profile", debugMW(pprof.Profile))
-		mux.Handle("/debug/pprof/symbol", debugMW(pprof.Symbol))
-		mux.Handle("/debug/pprof/trace", debugMW(pprof.Trace))
+		// Profiles can expose memory contents, so they require the system:manage permission
+		adminOnly := func(next http.HandlerFunc) http.Handler {
+			return debugMW(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if s.requirePermission(w, r, rbac.PermSystemManage) == nil {
+					return
+				}
+				next(w, r)
+			}))
+		}
+		mux.Handle("/debug/pprof/", adminOnly(pprof.Index))
+		mux.Handle("/debug/pprof/cmdline", adminOnly(pprof.Cmdline))
+		mux.Handle("/debug/pprof/profile", adminOnly(pprof.Profile))
+		mux.Handle("/debug/pprof/symbol", adminOnly(pprof.Symbol))
+		mux.Handle("/debug/pprof/trace", adminOnly(pprof.Trace))
 	}
 
 	// Protected routes. State-changing routes use csrfMW so the double-submit

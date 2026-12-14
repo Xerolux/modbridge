@@ -75,7 +75,9 @@ func (m *Manager) CreateUser(req *CreateUserRequest, createdBy string) (*databas
 		return nil, errors.New("username already exists")
 	}
 
-	_, err := rbac.ParseRole(req.Role)
+	// Store the canonical role: permissions are keyed by it, so aliases such as
+	// "operator" or mixed-case input would otherwise leave the user without any.
+	role, err := rbac.ParseRole(req.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +101,7 @@ func (m *Manager) CreateUser(req *CreateUserRequest, createdBy string) (*databas
 		FullName:           req.FullName,
 		Email:              req.Email,
 		PasswordHash:       passwordHash,
-		Role:               req.Role,
+		Role:               string(role),
 		Enabled:            req.Enabled,
 		AutoDeactivateDays: req.AutoDeactivateDays,
 		ExpiresAt:          expiresAt,
@@ -223,11 +225,11 @@ func (m *Manager) UpdateUser(id string, req *UpdateUserRequest) error {
 	}
 
 	if req.Role != nil {
-		_, err := rbac.ParseRole(*req.Role)
+		role, err := rbac.ParseRole(*req.Role)
 		if err != nil {
 			return err
 		}
-		user.Role = *req.Role
+		user.Role = string(role)
 	}
 
 	if req.Enabled != nil {

@@ -366,7 +366,7 @@ func (db *DB) GetDeviceStats() (map[string]interface{}, error) {
 	query := `
 		SELECT
 			COUNT(*) as total_devices,
-			SUM(request_count) as total_requests,
+			COALESCE(SUM(request_count), 0) as total_requests,
 			COUNT(DISTINCT proxy_id) as unique_proxies
 		FROM devices
 	`

@@ -454,7 +454,8 @@ func (s *Server) handleCheckProxyPorts(w http.ResponseWriter, r *http.Request) {
 func countFreePortsInMap(results map[int]*portmanager.PortInfo) int {
 	count := 0
 	for _, info := range results {
-		if info.IsOpen {
+		// IsOpen means a listener was found, i.e. the port is in use
+		if !info.IsOpen {
 			count++
 		}
 	}

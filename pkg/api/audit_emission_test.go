@@ -12,23 +12,26 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"modbridge/pkg/config"
 	"modbridge/pkg/database"
 )
 
-// testPortCounter hands out distinct high ports so concurrent/sequential api
-// tests don't collide on a fixed port (a previous version used :15050, which
-// clashed when another package's proxy test ran first).
-var testPortCounter int32 = 20000
-
-// freeTestPort returns a distinct high port (20000+) for test proxies. We
-// don't rely on :0 because the config validator rejects port 0.
+// freeTestPort returns an ephemeral port granted by the OS for test proxies. A
+// fixed or counter-based range is not reliable: a previous version used :15050,
+// which clashed when another package's proxy test ran first, and Windows
+// reserves whole port ranges (e.g. 19934-20033) that cannot be bound at all.
+// The config validator rejects port 0, so the listener is closed again and only
+// its port number is handed out.
 func freeTestPort() string {
-	p := atomic.AddInt32(&testPortCounter, 1)
-	return ":" + strconv.Itoa(int(p))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		panic("freeTestPort: " + err.Error())
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	ln.Close()
+	return ":" + strconv.Itoa(port)
 }
 
 // proxyConfig is a minimal valid ProxyConfig for audit tests. The proxy is
