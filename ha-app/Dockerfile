@@ -5,7 +5,7 @@ ARG BUILD_VERSION
 ADD https://codeload.github.com/Xerolux/modbridge/tar.gz/refs/tags/v${BUILD_VERSION} /tmp/modbridge.tar.gz
 RUN mkdir /source && tar -xzf /tmp/modbridge.tar.gz -C /source --strip-components=1
 
-FROM node:24-alpine AS frontend
+FROM node:26-alpine AS frontend
 WORKDIR /frontend
 COPY --from=source /source/frontend/package*.json ./
 RUN npm ci
