@@ -220,12 +220,19 @@ func (a *Authenticator) CreateSession(userID, username, role string, ttl time.Du
 
 func (a *Authenticator) GetSession(token string) *Session {
 	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if session, ok := a.sessions[token]; ok {
-		copy := session
-		return &copy
+	session, ok := a.sessions[token]
+	a.mu.RUnlock()
+	if !ok {
+		return nil
 	}
-	return nil
+	if time.Now().After(session.ExpiresAt) {
+		a.mu.Lock()
+		delete(a.sessions, token)
+		a.mu.Unlock()
+		return nil
+	}
+	copy := session
+	return &copy
 }
 
 func (a *Authenticator) ValidateSession(token string) bool {

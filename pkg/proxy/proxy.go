@@ -425,7 +425,13 @@ acceptLoop:
 						backoff = maxBackoff
 					}
 				}
-				time.Sleep(backoff)
+				timer := time.NewTimer(backoff)
+				select {
+				case <-p.ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
 				continue
 			}
 		}

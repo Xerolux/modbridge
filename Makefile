@@ -107,7 +107,7 @@ update-deps: ## Update dependencies
 
 install: build ## Install the binary
 	@echo "Installing $(BINARY_NAME)..."
-	go install $(LDFLAGS) ./main.go
+	go install $(LDFLAGS) .
 
 dev: ## Run in development mode with live reload (requires air)
 	@which air > /dev/null || (echo "air not installed. Install with: go install github.com/cosmtrek/air@latest" && exit 1)
@@ -115,7 +115,7 @@ dev: ## Run in development mode with live reload (requires air)
 
 build-headless: ## Build headless variant (full feature set, no embedded web UI)
 	@echo "Building headless variant..."
-	go build -tags headless -ldflags="-s -w -X main.Version=$(VERSION)-headless" -trimpath -o modbridge-headless .
+	CGO_ENABLED=1 go build -tags headless $(LDFLAGS) -trimpath -o modbridge-headless .
 
 # Cross targets need CGO plus a matching cross-compiler (go-sqlite3):
 #   CC_ARM64=aarch64-linux-gnu-gcc make build-headless-all

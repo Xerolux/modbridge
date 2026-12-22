@@ -9,6 +9,7 @@ import (
 	"log"
 	"modbridge/pkg/api"
 	"modbridge/pkg/auth"
+	"modbridge/pkg/backup"
 	"modbridge/pkg/config"
 	"modbridge/pkg/database"
 	"modbridge/pkg/logger"
@@ -453,6 +454,50 @@ func main() {
 		}
 	}
 
+	if startCfg.BackupEnabled {
+		backup.StartScheduler(authCtx, backup.Options{
+			Dir:            startCfg.BackupPath,
+			Interval:       backup.ParseInterval(startCfg.BackupInterval),
+			RetentionCount: startCfg.BackupRetention,
+			ConfigPath:     config.ConfigPath(),
+			DatabasePath:   config.DatabasePath(),
+			BackupConfig:   startCfg.BackupConfig,
+			BackupDatabase: startCfg.BackupDatabase,
+			OnLog: func(level, msg string) {
+				switch level {
+				case "ERROR":
+					l.Error("SYSTEM", msg)
+				case "WARN":
+					l.Warn("SYSTEM", msg)
+				default:
+					l.Info("SYSTEM", msg)
+				}
+			},
+		})
+		l.Info("SYSTEM", fmt.Sprintf("Automated backups enabled (interval=%s, dir=%s)", startCfg.BackupInterval, startCfg.BackupPath))
+	}
+
+	var metricsServer *http.Server
+	if startCfg.MetricsEnabled && startCfg.MetricsPort != "" && startCfg.MetricsPort != addr {
+		metricsMux := http.NewServeMux()
+		metricsMux.HandleFunc("/metrics", apiServer.HandleMetrics)
+		metricsMux.HandleFunc("/api/metrics", apiServer.HandleMetrics)
+		metricsServer = &http.Server{
+			Addr:              startCfg.MetricsPort,
+			Handler:           metricsMux,
+			ReadHeaderTimeout: 10 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+		go func() {
+			l.Info("SYSTEM", "Starting dedicated metrics endpoint on "+startCfg.MetricsPort)
+			if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				l.Error("SYSTEM", fmt.Sprintf("Metrics server error: %v", err))
+			}
+		}()
+	}
+
 	l.Info("SYSTEM", "Starting Modbus Manager on "+addr)
 	log.Printf("Listening on %s", addr)
 
@@ -489,6 +534,11 @@ func main() {
 		log.Printf("Server forced to shutdown: %v", err)
 		if closeErr := server.Close(); closeErr != nil {
 			log.Printf("Server close error: %v", closeErr)
+		}
+	}
+	if metricsServer != nil {
+		if err := metricsServer.Shutdown(ctx); err != nil {
+			_ = metricsServer.Close()
 		}
 	}
 

@@ -499,3 +499,37 @@ func TestValidatePort(t *testing.T) {
 		}
 	})
 }
+
+func TestRateLimiterPerMinuteRefill(t *testing.T) {
+	rl := NewRateLimiter(60, 1)
+	defer rl.Stop()
+
+	if !rl.allow("client") {
+		t.Fatal("initial burst token should be allowed")
+	}
+	if rl.allow("client") {
+		t.Fatal("second immediate request should be rejected")
+	}
+
+	// Simulate 500ms elapsed: at 60 req/min (1 req/sec), only 0.5 tokens refill,
+	// so the request must still be rejected (would have refilled 30 tokens under per-sec bug).
+	rl.mu.RLock()
+	cl := rl.clients["client"]
+	rl.mu.RUnlock()
+	cl.mu.Lock()
+	cl.lastRefill = cl.lastRefill.Add(-500 * time.Millisecond)
+	cl.mu.Unlock()
+
+	if rl.allow("client") {
+		t.Fatal("60 req/min should not refill a full token in 500ms")
+	}
+
+	// Simulate another 600ms elapsed (total 1.1s): >1 token refilled.
+	cl.mu.Lock()
+	cl.lastRefill = cl.lastRefill.Add(-600 * time.Millisecond)
+	cl.mu.Unlock()
+
+	if !rl.allow("client") {
+		t.Fatal("60 req/min should refill >=1 token after >1s")
+	}
+}

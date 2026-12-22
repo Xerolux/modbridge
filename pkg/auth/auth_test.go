@@ -235,3 +235,20 @@ func TestMiddleware(t *testing.T) {
 		t.Errorf("Expected %d, got %d", http.StatusUnauthorized, w.Code)
 	}
 }
+
+func TestGetSessionRejectsExpiredSession(t *testing.T) {
+	a := NewAuthenticator()
+	token, err := a.CreateSession("u1", "user", "admin", time.Hour, false)
+	if err != nil {
+		t.Fatalf("CreateSession error: %v", err)
+	}
+	a.mu.Lock()
+	s := a.sessions[token]
+	s.ExpiresAt = time.Now().Add(-time.Second)
+	a.sessions[token] = s
+	a.mu.Unlock()
+
+	if got := a.GetSession(token); got != nil {
+		t.Fatalf("expected expired session to return nil, got %+v", got)
+	}
+}

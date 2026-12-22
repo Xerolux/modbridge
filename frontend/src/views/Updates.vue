@@ -110,7 +110,9 @@ const pollStatus = async () => {
     const health = await fetch(appURL('/api/health'), { cache:'no-store', signal:AbortSignal.timeout(5000) });
     const body = health.ok ? await health.json() : {};
     if (disposed) return;
-    if (String(body.version || '').replace(/^v/,'') === targetVersion.replace(/^v/,'')) {
+    const normalizedTarget = targetVersion.replace(/^v/, '');
+    const normalizedCurrent = String(body.version || '').replace(/^v/, '');
+    if (normalizedTarget && normalizedCurrent === normalizedTarget) {
       clearPending(); sessionStorage.setItem('modbridge_update_verified','true'); window.location.reload(); return;
     }
     const response = await axios.get('/api/update/status', { timeout:5000, skipAuth:true });
@@ -119,7 +121,12 @@ const pollStatus = async () => {
     if (response.data.state === 'error') {
       updating.value = false; clearPending(); installError.value = t('update.installFailed', { error:response.data.error || response.data.message }); return;
     }
-  } catch { /* A restarting service is briefly unavailable; verify the version on the next attempt. */ }
+  } catch (err) {
+    if (err?.response?.status === 401) {
+      updating.value = false; clearPending(); window.location.hash = '#/login'; return;
+    }
+    /* A restarting service is briefly unavailable; verify the version on the next attempt. */
+  }
   if (disposed) return;
   if (Date.now() > deadline) { updating.value = false; clearPending(); installError.value = t('onlineUpdate.timeout'); return; }
   pollTimer = setTimeout(pollStatus, 1500);

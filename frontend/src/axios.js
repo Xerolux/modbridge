@@ -48,7 +48,8 @@ axios.interceptors.response.use(
             if (!isHandlingUnauthorized) {
                 isHandlingUnauthorized = true;
                 emitUnauthorized();
-                if (window.location.hash !== '#/login') {
+                const hash = window.location.hash;
+                if (hash !== '#/login' && !hash.startsWith('#/account-recovery')) {
                     window.location.hash = '#/login';
                 }
                 setTimeout(() => { isHandlingUnauthorized = false; }, 1000);

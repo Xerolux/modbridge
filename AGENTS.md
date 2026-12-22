@@ -40,15 +40,10 @@ modbridge/
 │   ├── metrics/               # Prometheus metrics export
 │   ├── rbac/                  # Role-based access control (Admin/Operator/Viewer/Auditor)
 │   ├── audit/                 # Async audit logging with CSV/JSON export
-│   ├── alerting/              # Webhook notifications (Slack, Teams, Discord)
 │   ├── ldap/                  # LDAP/Active Directory integration
 │   ├── users/                 # Multi-user management
-│   ├── mapping/               # Modbus register transformations
-│   ├── caching/               # TTL-based register caching
-│   ├── compression/           # Data compression utilities
+│   ├── backup/                # Automated config & database backups
 │   ├── openapi/               # OpenAPI/Swagger spec generation
-│   ├── tls/                   # mTLS certificate handling
-│   ├── cluster/               # High-availability clustering
 │   ├── devices/               # Device tracking
 │   ├── batch/                 # Batch Modbus operations
 │   ├── pool/                  # Connection pooling
@@ -207,13 +202,8 @@ Primary configuration file. Key fields:
 | `LOG_LEVEL` | `INFO` | `DEBUG`/`INFO`/`WARN`/`ERROR` |
 | `TZ` | `UTC` | Timezone |
 | `VERSION` | `dev` | Version string (injected at build) |
-| `DEBUG` | — | Enable pprof endpoints |
+| `DEBUG` | — | Enable pprof endpoints (`DEBUG=true`) |
 | `MODBRIDGE_MAX_CONNECTIONS` | `10000` | Global connection limit |
-| `MODBRIDGE_CIRCUIT_BREAKER_ENABLED` | `true` | Circuit breaker toggle |
-| `MODBRIDGE_CACHE_ENABLED` | `true` | Register cache toggle |
-| `MODBRIDGE_CACHE_TTL` | `5s` | Cache TTL |
-| `MODBRIDGE_HEALTH_CHECK_INTERVAL` | `30s` | Health check frequency |
-| `MODBRIDGE_ALERTING_ENABLED` | `true` | Webhook alerting toggle |
 
 **Configuration priority:** Environment variables > `config.json` > compiled defaults
 

@@ -19,7 +19,8 @@ type Metrics struct {
 	mu sync.RWMutex
 
 	// Source for per-proxy counters that live outside this package.
-	diagnostics func() map[string]ProxyDiagnostics
+	diagnostics        func() map[string]ProxyDiagnostics
+	proxyStatsProvider func() map[string]ProxyStats
 
 	// Counters (atomic)
 	totalRequests    atomic.Int64
@@ -138,18 +139,38 @@ func (pm *ProxyMetrics) recordLatency(latency time.Duration) {
 // GetStats returns current statistics.
 func (m *Metrics) GetStats() Stats {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-
+	provider := m.proxyStatsProvider
 	stats := Stats{
 		TotalRequests:    m.totalRequests.Load(),
 		TotalErrors:      m.totalErrors.Load(),
 		TotalConnections: m.totalConnections.Load(),
 		Uptime:           time.Since(m.startTime),
-		ProxyStats:       make(map[string]ProxyStats),
+		ProxyStats:       make(map[string]ProxyStats, len(m.proxyMetrics)),
 	}
 
 	for proxyID, pm := range m.proxyMetrics {
 		stats.ProxyStats[proxyID] = pm.getStats()
+	}
+	m.mu.RUnlock()
+
+	if provider != nil {
+		live := provider()
+		var sumReqs, sumErrs, sumConns int64
+		for id, ps := range live {
+			stats.ProxyStats[id] = ps
+			sumReqs += ps.Requests
+			sumErrs += ps.Errors
+			sumConns += int64(ps.ActiveConns)
+		}
+		if stats.TotalRequests == 0 {
+			stats.TotalRequests = sumReqs
+		}
+		if stats.TotalErrors == 0 {
+			stats.TotalErrors = sumErrs
+		}
+		if stats.TotalConnections == 0 {
+			stats.TotalConnections = sumConns
+		}
 	}
 
 	return stats
@@ -230,6 +251,13 @@ func (m *Metrics) SetDiagnosticsProvider(provider func() map[string]ProxyDiagnos
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.diagnostics = provider
+}
+
+// SetProxyStatsProvider registers a source for live per-proxy stats.
+func (m *Metrics) SetProxyStatsProvider(provider func() map[string]ProxyStats) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.proxyStatsProvider = provider
 }
 
 func (m *Metrics) currentDiagnostics() map[string]ProxyDiagnostics {

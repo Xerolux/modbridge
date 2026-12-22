@@ -36,6 +36,10 @@ type EnhancedStats struct {
 	latencyWindow  int
 	requestsWindow time.Duration
 	totalRequests  int64
+
+	percentilesDirty    bool
+	cachedPercentiles   LatencyPercentiles
+	cachedPercentilesAt time.Time
 }
 
 // LatencyPercentiles returns latency statistics
@@ -162,6 +166,7 @@ func (s *EnhancedStats) recordLatency(latency time.Duration) {
 	if latency > s.maxLatency {
 		s.maxLatency = latency
 	}
+	s.percentilesDirty = true
 }
 
 // checkRequestWindow checks if the request window has expired and resets if needed
@@ -176,11 +181,18 @@ func (s *EnhancedStats) checkRequestWindow() {
 	}
 }
 
-// getPercentilesLocked calculates latency percentiles (caller must hold at least RLock)
+// getPercentilesLocked calculates latency percentiles (caller must hold write lock)
 func (s *EnhancedStats) getPercentilesLocked() LatencyPercentiles {
 	n := s.latencyCount
 	if n == 0 {
 		return LatencyPercentiles{}
+	}
+
+	if !s.percentilesDirty {
+		return s.cachedPercentiles
+	}
+	if n >= 16 && !s.cachedPercentilesAt.IsZero() && time.Since(s.cachedPercentilesAt) < 250*time.Millisecond {
+		return s.cachedPercentiles
 	}
 
 	sorted := make([]time.Duration, n)
@@ -207,7 +219,7 @@ func (s *EnhancedStats) getPercentilesLocked() LatencyPercentiles {
 		total += d
 	}
 
-	return LatencyPercentiles{
+	s.cachedPercentiles = LatencyPercentiles{
 		P50:  sorted[n*50/100],
 		P95:  sorted[p95Idx],
 		P99:  sorted[p99Idx],
@@ -216,12 +228,15 @@ func (s *EnhancedStats) getPercentilesLocked() LatencyPercentiles {
 		Min:  s.minLatency,
 		Max:  s.maxLatency,
 	}
+	s.cachedPercentilesAt = time.Now()
+	s.percentilesDirty = false
+	return s.cachedPercentiles
 }
 
 // GetPercentiles calculates latency percentiles
 func (s *EnhancedStats) GetPercentiles() LatencyPercentiles {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.getPercentilesLocked()
 }
 

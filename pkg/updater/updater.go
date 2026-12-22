@@ -75,9 +75,13 @@ type Updater struct {
 // New creates an Updater for the given repo (e.g. "Xerolux/modbridge").
 func New(repo string, current BuildInfo) *Updater {
 	return &Updater{
-		repo:           repo,
-		current:        current,
-		client:         &http.Client{Timeout: 30 * time.Second},
+		repo:    repo,
+		current: current,
+		client: &http.Client{
+			Transport: &http.Transport{
+				ResponseHeaderTimeout: 30 * time.Second,
+			},
+		},
 		apiBase:        githubBaseURL,
 		executablePath: os.Executable,
 		status: UpdateStatus{
@@ -258,12 +262,7 @@ func (u *Updater) runUpdate(ctx context.Context, release *ReleaseInfo, asset Ass
 		u.setError("downloading checksums.txt: " + err.Error())
 		return
 	}
-	assetBytes, err := os.ReadFile(tempPath)
-	if err != nil {
-		u.setError("reading downloaded binary: " + err.Error())
-		return
-	}
-	if err := VerifyChecksum(assetBytes, asset.Name, checksumsBytes); err != nil {
+	if err := VerifyFileChecksum(tempPath, asset.Name, checksumsBytes); err != nil {
 		u.setError("verification failed: " + err.Error())
 		return
 	}
@@ -343,7 +342,6 @@ func downloadFile(ctx context.Context, client *http.Client, url, destPath string
 	if err != nil {
 		return err
 	}
-	defer out.Close()
 
 	// Prefer Content-Length when the server provides it; fall back to the
 	// asset's declared size; if neither is known, progress stays at the
@@ -362,8 +360,12 @@ func downloadFile(ctx context.Context, client *http.Client, url, destPath string
 		minPctDiff:  3,
 		minInterval: 400 * time.Millisecond,
 	}
-	_, err = io.Copy(out, io.TeeReader(resp.Body, pw))
-	return err
+	_, copyErr := io.Copy(out, io.TeeReader(resp.Body, pw))
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }
 
 // downloadBytes fetches url and returns the full body.

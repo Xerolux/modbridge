@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
+	"os"
 	"strings"
 )
 
@@ -32,6 +34,31 @@ func VerifyChecksum(assetBytes []byte, assetName string, checksumsTxt []byte) er
 	computed := sha256.Sum256(assetBytes)
 	computedHex := hex.EncodeToString(computed[:])
 
+	if !strings.EqualFold(computedHex, expected) {
+		return ErrChecksumMismatch
+	}
+	return nil
+}
+
+// VerifyFileChecksum streams filePath through SHA256 and verifies it against
+// the entry for assetName in checksumsTxt without buffering the entire file.
+func VerifyFileChecksum(filePath string, assetName string, checksumsTxt []byte) error {
+	expected, err := findChecksum(checksumsTxt, assetName)
+	if err != nil {
+		return err
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	computedHex := hex.EncodeToString(h.Sum(nil))
 	if !strings.EqualFold(computedHex, expected) {
 		return ErrChecksumMismatch
 	}

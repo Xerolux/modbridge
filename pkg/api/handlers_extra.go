@@ -286,12 +286,21 @@ func (s *Server) handleSystemConfig(w http.ResponseWriter, r *http.Request) {
 		})
 
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			status := http.StatusInternalServerError
+			if strings.Contains(err.Error(), "refusing invalid configuration") {
+				status = http.StatusBadRequest
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
 
-		// Apply log level change immediately to the running logger
+		// Apply log level and rotation changes immediately to the running logger
 		s.log.SetLogLevel(logLevel)
+		s.log.SetRotation(logger.RotationConfig{
+			MaxSizeMB:  req.LogMaxSize,
+			MaxFiles:   req.LogMaxFiles,
+			MaxAgeDays: req.LogMaxAgeDays,
+		})
 
 		if s.auditor != nil {
 			s.auditor.LogConfigChange("config.updated", session.UserID, session.Username,

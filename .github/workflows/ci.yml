@@ -448,10 +448,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   publish-docker:
-    needs: auto-release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [quality, test, build-frontend, e2e, benchmarks]
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/docker.yml
     with:
-      tag: ${{ needs.auto-release.outputs.tag }}
+      tag: latest
+

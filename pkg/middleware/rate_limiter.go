@@ -330,10 +330,11 @@ func (rl *RateLimiter) allow(ip string) bool {
 	limiter.mu.Lock()
 	defer limiter.mu.Unlock()
 
-	// Refill tokens. Fractional tokens are kept so a rate below one token per
-	// call interval still accumulates instead of being rounded away.
+	// Refill tokens (rl.rate is requests per minute). Fractional tokens are kept
+	// so a rate below one token per call interval still accumulates instead of
+	// being rounded away.
 	if elapsed := now.Sub(limiter.lastRefill).Seconds(); elapsed > 0 {
-		limiter.tokens += elapsed * float64(rl.rate)
+		limiter.tokens += elapsed * float64(rl.rate) / 60.0
 		if limiter.tokens > float64(rl.burst) {
 			limiter.tokens = float64(rl.burst)
 		}

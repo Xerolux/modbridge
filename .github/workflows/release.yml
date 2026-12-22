@@ -364,7 +364,7 @@ jobs:
           files: release/*
           draft: false
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' || needs.resolve-tag.outputs.prerelease == 'true' || contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') }}
-          make_latest: ${{ !(contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta')) }}
+          make_latest: ${{ needs.prepare.outputs.prerelease != 'true' && needs.resolve-tag.outputs.prerelease != 'true' && !contains(github.ref_name, '-alpha') && !contains(github.ref_name, '-beta') }}
           generate_release_notes: true
           body: |
             ## ModBridge ${{ needs.prepare.outputs.tag || needs.resolve-tag.outputs.tag || github.ref_name }}

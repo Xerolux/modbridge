@@ -203,7 +203,8 @@ func NewServer(cfg *config.Manager, mgr *manager.Manager, a *auth.Authenticator,
 	rateLimiter := newRateLimiterFromConfig(cfg, l)
 	// bcrypt cost 14 makes every login attempt expensive, so the login chain is
 	// limited far more tightly than the general API to avoid a CPU DoS.
-	loginRateLimiter := middleware.NewRateLimiter(1, 5)
+	// Allow 10 login attempts per minute per IP with a burst of 5.
+	loginRateLimiter := middleware.NewRateLimiter(10, 5)
 	csrfMW := middleware.NewCSRFMiddleware(csrfSecret)
 	validator := middleware.NewValidator()
 
@@ -343,7 +344,8 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/setup", s.cors.Middleware(s.security.Middleware(s.rateLimiter.Middleware(s.handleSetup))))
 
 	// Pprof endpoints (debug mode only)
-	if os.Getenv("DEBUG") == "true" {
+	debugMode := os.Getenv("DEBUG") == "true" || (s.cfgMgr != nil && s.cfgMgr.Get().DebugMode)
+	if debugMode {
 		debugMW := compose(s.cors.Middleware, s.security.Middleware, s.rateLimiter.Middleware, authMiddleware)
 		// Profiles can expose memory contents, so they require the system:manage permission
 		adminOnly := func(next http.HandlerFunc) http.Handler {
@@ -477,6 +479,12 @@ func (s *Server) wireDiagnostics() {
 		return
 	}
 	s.metrics.SetDiagnosticsProvider(s.mgr.ProxyDiagnostics)
+	s.metrics.SetProxyStatsProvider(s.mgr.ProxyMetricsStats)
+}
+
+// HandleMetrics serves Prometheus metrics on an HTTP endpoint (e.g. dedicated metrics port).
+func (s *Server) HandleMetrics(w http.ResponseWriter, r *http.Request) {
+	s.handleMetrics(w, r)
 }
 
 // handleMetrics returns Prometheus metrics.
@@ -649,7 +657,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 			Password string `json:"password"`
 		}
 		if err := decodeJSON(w, r, &req); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeJSONDecodeError(w, err)
 			return
 		}
 		if req.Username == "" || req.Password == "" {
@@ -709,6 +717,13 @@ func (s *Server) finalizeLogin(w http.ResponseWriter, r *http.Request, userID, u
 		return
 	}
 
+	csrfToken := s.csrf.GenerateToken(token)
+	if csrfToken == "" {
+		s.auth.InvalidateSession(token)
+		http.Error(w, "Failed to generate CSRF token", http.StatusInternalServerError)
+		return
+	}
+
 	// Audit successful login. Logged here (not in handleLogin) because both
 	// multi-user and legacy login paths funnel through finalizeLogin.
 	ip, ua := requestMeta(r)
@@ -725,12 +740,6 @@ func (s *Server) finalizeLogin(w http.ResponseWriter, r *http.Request, userID, u
 		SameSite: http.SameSiteStrictMode,
 		Path:     middleware.CookiePath(r),
 	})
-
-	csrfToken := s.csrf.GenerateToken(token)
-	if csrfToken == "" {
-		http.Error(w, "Failed to generate CSRF token", http.StatusInternalServerError)
-		return
-	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     "csrf_token",
 		Value:    csrfToken,
@@ -839,6 +848,8 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip, ua := requestMeta(r)
+
 	// Multi-user mode: change the currently logged-in user's DB password.
 	if s.multiUserEnabled() {
 		cookie, err := r.Cookie("session_token")
@@ -853,6 +864,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := s.userMgr.ChangePassword(session.UserID, req.CurrentPassword, req.NewPassword); err != nil {
+			if s.auditor != nil {
+				s.auditor.LogUserAction("user.password_change", session.UserID, session.UserID, session.Username, err.Error(), ip, ua, false)
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -860,6 +874,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		// Invalidate all sessions for this user so stolen cookies cannot
 		// continue to be used after a password change.
 		s.auth.InvalidateUserSessions(session.UserID)
+		if s.auditor != nil {
+			s.auditor.LogUserAction("user.password_change", session.UserID, session.UserID, session.Username, "password changed", ip, ua, true)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(map[string]interface{}{"success": true}); err != nil {
@@ -871,6 +888,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// Legacy single-user mode: update the global admin hash.
 	cfg := s.cfgMgr.Get()
 	if !auth.CheckPasswordHash(req.CurrentPassword, cfg.AdminPassHash) {
+		if s.auditor != nil {
+			s.auditor.LogUserAction("user.password_change", "admin", "admin", "admin", "invalid current password", ip, ua, false)
+		}
 		http.Error(w, "Invalid current password", http.StatusUnauthorized)
 		return
 	}
@@ -896,6 +916,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	// In single-user mode there is only the admin account. Invalidate every
 	// session so an attacker with a stolen cookie is forced to re-authenticate.
 	s.auth.InvalidateAllSessions()
+	if s.auditor != nil {
+		s.auditor.LogUserAction("user.password_change", "admin", "admin", "admin", "password changed", ip, ua, true)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]interface{}{

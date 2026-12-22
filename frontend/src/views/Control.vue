@@ -162,6 +162,12 @@
                                         <span v-for="tag in proxy.tags" :key="tag" class="proxy-tag">{{ tag }}</span>
                                     </div>
 
+                                    <!-- Stale responses diagnostic -->
+                                    <div v-if="proxy.stale_responses > 0" class="flex items-center gap-1.5 text-xs text-[var(--warning)] bg-[rgba(251,191,36,0.08)] border border-[rgba(251,191,36,0.2)] rounded-xl px-2.5 py-1.5">
+                                        <i class="pi pi-exclamation-triangle shrink-0"></i>
+                                        <span>{{ $t('control.staleResponses', { count: proxy.stale_responses }) }}</span>
+                                    </div>
+
                                     <!-- Actions -->
                                     <div class="flex gap-2 mt-1">
                                         <Button

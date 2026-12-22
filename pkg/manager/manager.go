@@ -559,6 +559,28 @@ func (m *Manager) ProxyDiagnostics() map[string]metrics.ProxyDiagnostics {
 	return out
 }
 
+// ProxyMetricsStats reports live per-proxy request, error, connection, and
+// latency counters for the Prometheus exporter.
+func (m *Manager) ProxyMetricsStats() map[string]metrics.ProxyStats {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make(map[string]metrics.ProxyStats, len(m.proxies))
+	for id, p := range m.proxies {
+		latency := p.LatencyPercentiles()
+		out[id] = metrics.ProxyStats{
+			Requests:    p.Stats.Requests.Load(),
+			Errors:      p.Stats.Errors.Load(),
+			ActiveConns: int(p.Stats.ActiveConns.Load()),
+			LatencyAvg:  latency.Mean,
+			LatencyP50:  latency.P50,
+			LatencyP95:  latency.P95,
+			LatencyP99:  latency.P99,
+		}
+	}
+	return out
+}
+
 // GetProxyInstance returns the running instance for a proxy ID.
 func (m *Manager) GetProxyInstance(id string) (*proxy.ProxyInstance, bool) {
 	m.mu.RLock()
