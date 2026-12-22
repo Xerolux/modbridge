@@ -305,6 +305,80 @@ func SupportsRTUFunction(fc byte) bool {
 	return false
 }
 
+// ValidateRTUResponse checks that resp is a well-formed answer to the RTU
+// request req. An exception is accepted for any request. A normal answer must
+// have exactly the length the request calls for and, for writes, echo the
+// address and value or quantity of the request.
+//
+// A frame that fails either cannot be the answer to that request. It may still
+// be a valid frame — the answer to an earlier request, arriving late or twice —
+// and nothing in an RTU frame tells the two apart, so the connection it came
+// on must not carry a request again.
+func ValidateRTUResponse(req, resp []byte) error {
+	if len(req) < 4 || len(resp) < 5 {
+		return fmt.Errorf("malformed frames (request %d bytes, response %d bytes)", len(req), len(resp))
+	}
+	if resp[1]&0x80 != 0 {
+		if len(resp) != 5 {
+			return fmt.Errorf("exception response is %d bytes long, want 5", len(resp))
+		}
+		return nil
+	}
+
+	want, err := rtuResponseLength(req)
+	if err != nil {
+		return err
+	}
+	if len(resp) != want {
+		return fmt.Errorf("response is %d bytes long, want %d for function 0x%02X", len(resp), want, req[1])
+	}
+
+	switch req[1] {
+	case 0x05, 0x06, 0x0F, 0x10:
+		// Writes answer by echoing address and value or quantity.
+		for i := 2; i < 6; i++ {
+			if resp[i] != req[i] {
+				return fmt.Errorf("response echoes % X, want the request's % X", resp[2:6], req[2:6])
+			}
+		}
+	}
+	return nil
+}
+
+// rtuResponseLength returns the total length of a normal RTU response to the
+// request req, CRC included.
+func rtuResponseLength(req []byte) (int, error) {
+	body := req[2 : len(req)-2]
+	switch req[1] {
+	case 0x01, 0x02:
+		// Coils and discrete inputs: one byte per eight requested.
+		if len(body) != 4 {
+			return 0, fmt.Errorf("malformed request for function 0x%02X: %d data bytes, want 4", req[1], len(body))
+		}
+		quantity := int(binary.BigEndian.Uint16(body[2:4]))
+		return 3 + (quantity+7)/8 + 2, nil
+	case 0x03, 0x04, 0x17:
+		// Registers: two bytes each. 0x17 answers with the read part only.
+		if len(body) < 4 {
+			return 0, fmt.Errorf("malformed request for function 0x%02X: %d data bytes, want at least 4", req[1], len(body))
+		}
+		quantity := int(binary.BigEndian.Uint16(body[2:4]))
+		return 3 + 2*quantity + 2, nil
+	case 0x05, 0x06, 0x0F, 0x10:
+		// Address and value or quantity, echoed.
+		if len(req) < 8 {
+			return 0, fmt.Errorf("malformed request for function 0x%02X: %d bytes, want at least 8", req[1], len(req))
+		}
+		return 8, nil
+	case 0x07:
+		return 5, nil
+	case 0x0B:
+		return 8, nil
+	default:
+		return 0, fmt.Errorf("unsupported RTU function code 0x%02X", req[1])
+	}
+}
+
 // ReadRTUFrame reads one Modbus RTU frame from r, given the expected function
 // code and whether an exception response is expected.  It reads enough bytes to
 // determine the full frame length, then reads the CRC.

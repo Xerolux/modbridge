@@ -15,3 +15,9 @@ import "net"
 func connLiveness(conn net.Conn) (alive bool, ok bool) {
 	return true, false
 }
+
+// peekReceive cannot look at the socket on this platform, so the caller is
+// told that the answer is unknown and falls back to probePendingData.
+func peekReceive(conn net.Conn) (state recvState, ok bool) {
+	return recvEmpty, false
+}
