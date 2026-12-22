@@ -96,6 +96,18 @@ Proceed in this order:
 
 While the background poller is running, ModBridge also logs when a refresh round takes longer than the configured interval. That message means the same as point 3, just on the proxy side: queries are running continuously and the values in the cache are older than the interval suggests.
 
+## RTU over TCP: values that belong to another register
+
+Typical picture: a client reads two register ranges in succession and now and then receives the first range's value as the answer to the second one — a frequency where an energy value should be.
+
+An RTU frame carries neither register addresses nor a transaction ID, so only timing ties an answer to a request: slave address, function code and CRC fit every answer alike. For `protocol: "rtu-tcp"` ModBridge therefore keeps the connection to the adapter in a defined state:
+
+1. **No request on a connection that holds unread bytes.** Before a request goes out, the connection is checked for data nobody asked for — a duplicated answer, a response that arrived after ModBridge stopped waiting. Such a connection is dropped and replaced; the request itself is not affected.
+2. **The answer has to fit the request.** A response whose length does not match what was asked for (or, for writes, that does not echo the request's address and value) is not forwarded. The connection is dropped and the attempt counts as failed; once the retries are used up the client gets a Modbus exception (`0x0B`) rather than a plausible but wrong value.
+3. **Nothing may follow the answer.** When the adapter sends more than the answer — a second copy of it, for instance — the answer is delivered, but the connection is not reused.
+
+Every case counts as `stale_responses` in the proxy status and is logged as a warning (`unsolicited data`, `does not match the request`). A value that keeps rising on an RTU proxy means the adapter sends data nobody asked for: check that it is in transparent mode and that it does not echo the request back. ModBridge does not strip an RTU echo.
+
 ## Forgot the admin password
 
 ### Reset username and password via the WebUI

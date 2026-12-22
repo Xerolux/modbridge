@@ -107,7 +107,8 @@ func (p *ProxyInstance) currentTimeouts() (readTimeout, connectTimeout time.Dura
 // StaleResponses returns how many out-of-band target responses were discarded.
 // A non-zero value means the target answered transactions that had already
 // been abandoned — usually a device that is slower than the configured
-// timeouts allow.
+// timeouts allow — or, on an RTU proxy, sent data nobody asked for: an answer
+// twice, or bytes still waiting on a reused connection.
 func (p *ProxyInstance) StaleResponses() int64 {
 	return atomic.LoadInt64(&p.staleResponses)
 }

@@ -1069,10 +1069,47 @@ func (p *ProxyInstance) forwardRequestRTU(tcpReq []byte) ([]byte, error) {
 	return nil, fmt.Errorf("rtu-tcp: failed within budget %v (max %d retries): %w", budget, p.MaxRetries, lastErr)
 }
 
+// maxUnsolicitedDrops is the number of pooled connections in a row that may
+// carry unsolicited data before a request gives up. A healthy device leaves
+// none; one that keeps sending data nobody asked for is out of sync.
+const maxUnsolicitedDrops = 8
+
+// pristineConn takes a connection from the pool that has nothing waiting in
+// its receive queue.
+//
+// A pooled socket may hold bytes nobody asked for — an answer the device sent
+// twice, a response that arrived after the proxy stopped waiting — and an RTU
+// request sent on it would be "answered" with those. Such connections are
+// dropped and replaced. That is not the current request's fault, so it is
+// neither retried nor counted as a failure of the device.
+func (p *ProxyInstance) pristineConn(ctx context.Context) (net.Conn, error) {
+	for dropped := 0; ; dropped++ {
+		rawConn, err := p.connPool.Get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !pool.ConnHasPendingData(rawConn) {
+			return rawConn, nil
+		}
+
+		atomic.AddInt64(&p.staleResponses, 1)
+		p.log.Warn(p.ID, "Pooled connection carries unsolicited data before an RTU request; discarding it")
+		markBroken := brokenMarker(rawConn)
+		markBroken()
+		rawConn.Close()
+
+		if dropped+1 >= maxUnsolicitedDrops {
+			return nil, fmt.Errorf("rtu-tcp: %d connections in a row carried unsolicited data", dropped+1)
+		}
+	}
+}
+
 // forwardAttemptRTU performs a single RTU-over-TCP exchange. RTU frames carry
-// no transaction ID, so the response is matched on slave address and function
-// code instead; a mismatch means the stream is out of sync and the connection
-// is dropped rather than reused.
+// no transaction ID, so the response is matched on what the request implies —
+// slave address, function code and length (for writes: the echoed fields) —
+// on a connection that held nothing before the request went out. Whatever
+// does not fit may be the answer to some other request; the connection is
+// dropped rather than reused.
 func (p *ProxyInstance) forwardAttemptRTU(rtuReq []byte, unitID, fc byte, txID uint16, remaining time.Duration) ([]byte, error) {
 	readTimeout, connectTimeout := p.currentTimeouts()
 	if readTimeout > remaining {
@@ -1089,7 +1126,7 @@ func (p *ProxyInstance) forwardAttemptRTU(rtuReq []byte, unitID, fc byte, txID u
 		return nil, err
 	}
 
-	rawConn, err := p.connPool.Get(ctx)
+	rawConn, err := p.pristineConn(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1137,6 +1174,27 @@ func (p *ProxyInstance) forwardAttemptRTU(rtuReq []byte, unitID, fc byte, txID u
 		return nil, fmt.Errorf("rtu-tcp: %w", err)
 	}
 
-	rawConn.Close() // Returns the connection to the pool
+	// Slave, function code and CRC match on any answer the device gives, also
+	// on a late one to an earlier request. The length — and for writes the
+	// echoed fields — is what ties a frame to this request.
+	if err := modbus.ValidateRTUResponse(rtuReq, rtuResp); err != nil {
+		atomic.AddInt64(&p.staleResponses, 1)
+		p.log.Warn(p.ID, fmt.Sprintf("Discarding RTU response that does not match the request (slave %d fc 0x%02X): %v", unitID, fc, err))
+		markBroken()
+		rawConn.Close()
+		return nil, fmt.Errorf("rtu response does not match the request: %w", err)
+	}
+
+	// Anything the device sent on top of the answer — a duplicate, a frame
+	// nobody asked for — would be read as the answer to the next request on
+	// this connection: an RTU frame carries nothing that would give it away.
+	// The answer itself was complete, so it is returned; the connection is not.
+	if pool.ConnHasPendingData(rawConn) {
+		atomic.AddInt64(&p.staleResponses, 1)
+		p.log.Warn(p.ID, fmt.Sprintf("RTU response (slave %d fc 0x%02X) was followed by unsolicited data; discarding the connection", unitID, fc))
+		markBroken()
+	}
+
+	rawConn.Close() // Returns the connection to the pool, or closes it when marked broken
 	return tcpResp, nil
 }
