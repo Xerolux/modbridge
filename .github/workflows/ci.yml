@@ -7,14 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Cancel superseded runs of the same branch/PR to save CI minutes. The
-# auto-release job is NOT cancelled this way: it gets its own queueing
-# concurrency group further down so rapid main pushes can never race the
-# version bump (two concurrent auto-releases would otherwise fight over
-# version.txt and the next tag).
+# Cancel superseded PR runs. Let a running main release finish publishing.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -361,6 +357,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
     # Serialize auto-releases: a second push while one is running must wait
     # (not cancel) so the version bump + tag push never race.
     concurrency:
@@ -448,3 +446,12 @@ jobs:
             SHA256 checksums: see `checksums.txt`
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-docker:
+    needs: auto-release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ needs.auto-release.outputs.tag }}

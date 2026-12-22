@@ -43,6 +43,8 @@ ModBridge is fully Docker-compatible.
 
 ### Prebuilt image
 
+Images are published for Linux AMD64 and ARM64. Use `:latest` or `:main` to follow the latest stable release, or use a release tag such as `:v3.0.0.12` to pin the version.
+
 ```bash
 docker pull ghcr.io/xerolux/modbridge:latest
 
@@ -80,9 +82,10 @@ services:
       - TZ=Europe/Berlin
 ```
 
-Then run:
+To install or update the Compose service:
 ```bash
-docker-compose up -d
+docker compose pull
+docker compose up -d
 ```
 
 ---

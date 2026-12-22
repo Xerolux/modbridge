@@ -385,3 +385,13 @@ jobs:
             SHA256 checksums: see `checksums.txt`
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-docker:
+    needs: [prepare, resolve-tag, create-release]
+    if: ${{ !cancelled() && needs.create-release.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag || needs.resolve-tag.outputs.tag }}

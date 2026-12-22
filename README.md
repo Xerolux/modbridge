@@ -212,6 +212,8 @@ Install **ModBridge** from **Xerolux Apps** in the Home Assistant app store. Ena
 
 ## 🐳 Docker Deployment
 
+Use `ghcr.io/xerolux/modbridge:main` (also available as `:latest`) to follow the latest stable release, or pin an exact release tag such as `:v3.0.0.12`. Images support Linux AMD64 and ARM64.
+
 Alternative installation via Docker Compose:
 
 ```yaml
@@ -231,7 +233,8 @@ services:
 ```
 
 ```bash
-docker-compose up -d
+docker compose pull
+docker compose up -d
 ```
 
 ---

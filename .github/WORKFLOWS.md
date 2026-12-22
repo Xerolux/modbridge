@@ -17,8 +17,9 @@ This repository uses GitHub Actions for automated builds, tests, and releases.
 **What it does**:
 - **Code quality**: format check, `go vet`, linting
 - **Tests**: runs all Go tests
-- **Build**: compiles the binaries and Docker image
+- **Build**: compiles the binaries
 - **Auto-release**: bumps the version and tags releases from `main`
+- **Docker**: publishes the image after the GitHub release is created
 
 **Status**: ✅ Active
 
@@ -33,19 +34,12 @@ This repository uses GitHub Actions for automated builds, tests, and releases.
 
 **What it does**:
 1. **Tests**: runs all tests
-2. **Binaries**: builds for all platforms:
-   - Linux (AMD64, ARM64)
-   - Windows (AMD64)
-   - macOS (AMD64, ARM64)
-3. **Docker image**: builds and pushes a multi-arch image to `ghcr.io`:
-   - `ghcr.io/xerolux/modbridge:latest`
-   - `ghcr.io/xerolux/modbridge:v0.1.0`
-   - `ghcr.io/xerolux/modbridge:0.1`
-   - `ghcr.io/xerolux/modbridge:0`
-4. **GitHub Release**: creates a release with:
+2. **Binaries**: builds for Linux AMD64 and ARM64, plus headless Linux ARM
+3. **GitHub Release**: creates a release with:
    - All binaries
    - Automatic release notes
    - Installation instructions
+4. **Docker**: publishes the image after the GitHub release is created
 
 **Status**: ✅ Active
 
@@ -127,13 +121,11 @@ git push origin v0.2.0
 ```bash
 # Stable releases
 ghcr.io/xerolux/modbridge:latest        # newest version
-ghcr.io/xerolux/modbridge:v0.1.0        # specific version
-ghcr.io/xerolux/modbridge:0.1           # major.minor
-ghcr.io/xerolux/modbridge:0             # major
-
-# Development
-ghcr.io/xerolux/modbridge:main          # main branch
+ghcr.io/xerolux/modbridge:main          # alias for latest
+ghcr.io/xerolux/modbridge:v3.0.0.12     # exact release version
 ```
+
+The [Docker workflow](workflows/docker.yml) builds from the release tag, refreshes the base images and smoke-tests both architectures. Prereleases and older releases get only their version tag. To publish or retry an existing release without creating a new one, run **Publish Docker image** manually and supply its GitHub release tag.
 
 **Architecture support**:
 - ✅ AMD64 (x86_64)
