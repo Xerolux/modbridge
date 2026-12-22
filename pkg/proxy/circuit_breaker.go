@@ -20,6 +20,16 @@ const (
 	StateHalfOpen                            // Testing if recovery is possible
 )
 
+// Pacing of the reachability probes that rejected requests ask for while the
+// breaker is open (RequestReachabilityProbe). A refused dial costs the target
+// nothing, so the first probes come quickly. Every probe round that ends in a
+// re-open doubles the pause, so a target that accepts TCP before its Modbus
+// application answers is asked less and less often.
+const (
+	probePauseBase = time.Second
+	probePauseMax  = 30 * time.Second
+)
+
 // CircuitBreaker implements the circuit breaker pattern to prevent cascading failures
 type CircuitBreaker struct {
 	mu              sync.RWMutex
@@ -36,6 +46,11 @@ type CircuitBreaker struct {
 
 	openCount        int64
 	halfOpenInFlight int // probes admitted in half-open state and not yet recorded
+
+	probePause     time.Duration // minimum spacing of two reachability probes
+	probePauseBase time.Duration // spacing after a fresh outage
+	probePauseMax  time.Duration // spacing after repeated failed probe rounds
+	lastProbe      time.Time     // when a rejected request last asked for a probe
 
 	// totalRequests is incremented on every AllowRequest, including the
 	// lock-free fast path for closed breakers, so it is an atomic.
@@ -85,6 +100,9 @@ func NewCircuitBreaker(config CircuitBreakerConfig) *CircuitBreaker {
 		halfOpenAttempts: config.HalfOpenAttempts,
 		timeout:          config.OpenTimeout,
 		successThreshold: config.SuccessThreshold,
+		probePause:       probePauseBase,
+		probePauseBase:   probePauseBase,
+		probePauseMax:    probePauseMax,
 		lastResetTime:    time.Now(),
 	}
 }
@@ -176,16 +194,49 @@ func (cb *CircuitBreaker) RecordFailure() {
 		cb.failureCount++
 		if cb.failureCount >= cb.threshold {
 			cb.transitionToOpen()
+			cb.resetProbePacing()
 		}
 	case StateHalfOpen:
 		cb.halfOpenInFlight--
 		cb.transitionToOpen()
+		// The admitted probes failed: ask for the target less often.
+		if cb.probePause < cb.probePauseMax {
+			cb.probePause = min(cb.probePause*2, cb.probePauseMax)
+		}
 	}
 }
 
-// OnTargetReachable reacts to renewed TCP reachability reported by the health
-// checker without treating it as transaction evidence: the adaptive re-open
-// backoff is forgiven and an Open breaker moves to HalfOpen so the next real
+// RequestReachabilityProbe reports whether the caller should dial the target
+// now to find out whether it accepts connections again. It answers true only
+// while the breaker is open and at most once per probe pause, so a burst of
+// rejected requests shares a single dial. The caller ends the open state with
+// OnTargetReachable when the dial succeeds; without such a report only the
+// adaptive open timeout or the health checker can end it, which turned a
+// refusal lasting two seconds into an outage lasting two minutes.
+func (cb *CircuitBreaker) RequestReachabilityProbe() bool {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+
+	if cb.state != StateOpen {
+		return false
+	}
+	if !cb.lastProbe.IsZero() && time.Since(cb.lastProbe) < cb.probePause {
+		return false
+	}
+	cb.lastProbe = time.Now()
+	return true
+}
+
+func (cb *CircuitBreaker) resetProbePacing() {
+	cb.probePause = cb.probePauseBase
+	cb.lastProbe = time.Time{}
+}
+
+// OnTargetReachable reacts to renewed TCP reachability — reported by the
+// health checker, or by the probe a rejected request made
+// (RequestReachabilityProbe) — without treating it as transaction evidence:
+// the adaptive re-open backoff is forgiven and an Open breaker moves to
+// HalfOpen so the next real
 // client request probes immediately. The breaker still closes only after
 // successful requests, so a rebooting device that accepts TCP before its
 // Modbus application is ready cannot be flooded by admitted traffic.
@@ -247,6 +298,7 @@ func (cb *CircuitBreaker) Reset() {
 	cb.halfOpenInFlight = 0
 	cb.lastStateChange = time.Now()
 	cb.lastResetTime = time.Now()
+	cb.resetProbePacing()
 }
 
 // safeFailureRate calculates failure rate avoiding division by zero
@@ -278,4 +330,5 @@ func (cb *CircuitBreaker) transitionToClosed() {
 	cb.successCount = 0
 	cb.openCount = 0
 	cb.lastStateChange = time.Now()
+	cb.resetProbePacing()
 }
