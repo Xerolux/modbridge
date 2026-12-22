@@ -111,3 +111,76 @@ func TestCircuitBreakerClosesAfterSustainedHalfOpenSuccess(t *testing.T) {
 		t.Fatalf("breaker should be closed after sustained success, got %v", cb.GetState())
 	}
 }
+
+// TestCircuitBreakerProbePacing verifies that rejected requests share one
+// reachability probe per pause while the breaker is open.
+func TestCircuitBreakerProbePacing(t *testing.T) {
+	cb := NewCircuitBreaker(CircuitBreakerConfig{FailureThreshold: 2, OpenTimeout: time.Hour})
+	forceOpen(cb)
+
+	if !cb.RequestReachabilityProbe() {
+		t.Fatal("the first probe after opening was refused")
+	}
+	if cb.RequestReachabilityProbe() {
+		t.Fatal("a second probe was admitted inside the probe pause")
+	}
+	cb.lastProbe = time.Now().Add(-2 * probePauseBase)
+	if !cb.RequestReachabilityProbe() {
+		t.Fatal("no probe admitted after the pause")
+	}
+
+	// Only an open breaker asks for probes.
+	cb.OnTargetReachable()
+	if cb.RequestReachabilityProbe() {
+		t.Fatal("a half-open breaker asked for a probe")
+	}
+}
+
+// TestCircuitBreakerProbePauseBackoff verifies that every probe round ending
+// in a re-open doubles the pause up to its maximum, that a closed breaker and
+// a fresh outage start over at the base, and that a closed breaker never asks
+// for a probe.
+func TestCircuitBreakerProbePauseBackoff(t *testing.T) {
+	cb := NewCircuitBreaker(CircuitBreakerConfig{FailureThreshold: 2, OpenTimeout: time.Hour, SuccessThreshold: 2})
+	forceOpen(cb)
+
+	want := []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, probePauseMax, probePauseMax, probePauseMax}
+	for i, step := range want {
+		// A reachability report admits one probe round ...
+		cb.OnTargetReachable()
+		if !cb.AllowRequest() {
+			t.Fatalf("probe request of round %d was rejected", i+1)
+		}
+		// ... whose failure re-opens the breaker.
+		cb.RecordFailure()
+		if cb.GetState() != StateOpen {
+			t.Fatalf("breaker state after a failed probe round = %v, want open", cb.GetState())
+		}
+		if cb.probePause != step {
+			t.Fatalf("probe pause after round %d = %v, want %v", i+1, cb.probePause, step)
+		}
+	}
+
+	// Two successful probes close the breaker and reset the pacing.
+	cb.OnTargetReachable()
+	for i := 0; i < 2; i++ {
+		cb.AllowRequest()
+		cb.RecordSuccess()
+	}
+	if cb.GetState() != StateClosed {
+		t.Fatalf("breaker state after sustained success = %v, want closed", cb.GetState())
+	}
+	if cb.probePause != probePauseBase {
+		t.Fatalf("probe pause after closing = %v, want %v", cb.probePause, probePauseBase)
+	}
+	if cb.RequestReachabilityProbe() {
+		t.Fatal("a closed breaker asked for a probe")
+	}
+
+	// A fresh outage starts at the base as well.
+	cb.probePause = probePauseMax
+	forceOpen(cb)
+	if cb.probePause != probePauseBase {
+		t.Fatalf("probe pause after a fresh outage = %v, want %v", cb.probePause, probePauseBase)
+	}
+}

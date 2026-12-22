@@ -133,6 +133,11 @@ type ProxyInstance struct {
 	adaptiveTimeout *AdaptiveTimeout
 	recoveryManager *RecoveryManager
 
+	// Requests an open circuit breaker turned away since the last line logged
+	// about it (rejectLogAt, unix nano; 0 = nothing logged for this outage).
+	rejectedSinceLog atomic.Int64
+	rejectLogAt      atomic.Int64
+
 	Stats Stats
 }
 
@@ -611,8 +616,8 @@ func (p *ProxyInstance) handleClient(clientConn net.Conn, sem chan struct{}) {
 		}
 
 		// Check circuit breaker BEFORE forwarding
-		if !p.circuitBreaker.AllowRequest() {
-			p.log.Error(p.ID, "Circuit breaker is OPEN, rejecting request")
+		if !p.allowRequest() {
+			p.logRejected()
 			p.Stats.Errors.Add(1)
 			// Send error response to client
 			// Modbus exception: Gateway Target Device Failed to Respond
@@ -710,6 +715,80 @@ func (p *ProxyInstance) writeToClient(conn net.Conn, frame []byte) error {
 	return err
 }
 
+// Spacing of the summary lines an open circuit breaker writes while it turns
+// requests away, and the bound on the reachability dial such a request makes.
+const (
+	openLogInterval  = 10 * time.Second
+	probeDialTimeout = 2 * time.Second
+)
+
+// allowRequest applies the circuit breaker to one request, from a client or
+// from the background poller. A request rejected by an open breaker may dial
+// the target first, paced by the breaker so that a burst of rejected requests
+// shares one dial: a target that accepts connections again admits the request
+// as a half-open probe right away. Until now only the adaptive open timeout
+// and the 30-second health checker could end the open state, so a target that
+// refused connections for two seconds kept the route closed for two minutes.
+func (p *ProxyInstance) allowRequest() bool {
+	if !p.circuitBreaker.AllowRequest() {
+		// A measurement owns the target: no probe connection beside its own.
+		if p.calibrating.Load() || !p.circuitBreaker.RequestReachabilityProbe() {
+			return false
+		}
+		if !p.targetReachable() {
+			return false
+		}
+		p.log.Info(p.ID, "Circuit breaker is OPEN but the target accepts connections again; the next requests probe it")
+		p.circuitBreaker.OnTargetReachable()
+		if !p.circuitBreaker.AllowRequest() {
+			return false
+		}
+	}
+	// A closed breaker ends the outage the rejected-request log reports on.
+	if p.rejectLogAt.Load() != 0 && p.circuitBreaker.GetState() == StateClosed {
+		p.rejectLogAt.Store(0)
+		p.rejectedSinceLog.Store(0)
+	}
+	return true
+}
+
+// targetReachable checks whether the target accepts a TCP connection. Nothing
+// is sent and the connection is closed at once.
+func (p *ProxyInstance) targetReachable() bool {
+	timeout := p.ConnectionTimeout
+	if timeout <= 0 || timeout > probeDialTimeout {
+		timeout = probeDialTimeout
+	}
+	ctx, cancel := context.WithTimeout(p.proxyContext(), timeout)
+	defer cancel()
+
+	conn, err := p.dialTarget(ctx)
+	if err != nil {
+		p.log.Debug(p.ID, fmt.Sprintf("Circuit breaker is OPEN, target still unreachable: %v", err))
+		return false
+	}
+	conn.Close()
+	return true
+}
+
+// logRejected reports the requests an open circuit breaker turns away: one
+// error line for the first of an outage, then one line per openLogInterval
+// with the number rejected since, instead of one line per request.
+func (p *ProxyInstance) logRejected() {
+	n := p.rejectedSinceLog.Add(1)
+	now := time.Now()
+	if last := p.rejectLogAt.Load(); last != 0 && now.Sub(time.Unix(0, last)) < openLogInterval {
+		return
+	}
+	if n == 1 {
+		p.log.Error(p.ID, "Circuit breaker is OPEN, rejecting request")
+	} else {
+		p.log.Error(p.ID, fmt.Sprintf("Circuit breaker is OPEN, rejected %d requests in the last %s", n, openLogInterval))
+	}
+	p.rejectLogAt.Store(now.UnixNano())
+	p.rejectedSinceLog.Store(0)
+}
+
 // startHealthChecker sets up the periodic target probe and its callbacks.
 func (p *ProxyInstance) startHealthChecker() {
 	p.healthChecker = NewHealthChecker(
@@ -752,7 +831,7 @@ func (p *ProxyInstance) startHealthChecker() {
 // a refresh round would otherwise fire every tracked request, each with its
 // full retry budget, for as long as the poller runs.
 func (p *ProxyInstance) refreshForPoller(reqFrame []byte) ([]byte, error) {
-	if p.circuitBreaker != nil && !p.circuitBreaker.AllowRequest() {
+	if p.circuitBreaker != nil && !p.allowRequest() {
 		return nil, fmt.Errorf("circuit breaker is open")
 	}
 
@@ -923,6 +1002,7 @@ func (p *ProxyInstance) forwardRequest(req []byte) ([]byte, error) {
 func (p *ProxyInstance) forwardRequestBefore(req []byte, deadline time.Time) ([]byte, error) {
 	clientTxID, _ := modbus.FrameTxID(req)
 	budget := time.Until(deadline)
+	started := time.Now()
 
 	// The outbound frame differs from the client's only in its transaction ID,
 	// so it is built once and re-stamped per attempt instead of copied again.
@@ -930,6 +1010,7 @@ func (p *ProxyInstance) forwardRequestBefore(req []byte, deadline time.Time) ([]
 	copy(out, req)
 
 	var lastErr error
+	attempts := 0
 	for attempt := 0; attempt <= p.MaxRetries; attempt++ {
 		if attempt > 0 {
 			backoff := p.retryBackoff(attempt)
@@ -946,6 +1027,7 @@ func (p *ProxyInstance) forwardRequestBefore(req []byte, deadline time.Time) ([]
 			break
 		}
 
+		attempts++
 		resp, err := p.forwardAttempt(out, clientTxID, remaining)
 		if err == nil {
 			return resp, nil
@@ -954,9 +1036,17 @@ func (p *ProxyInstance) forwardRequestBefore(req []byte, deadline time.Time) ([]
 	}
 
 	if lastErr == nil {
-		return nil, fmt.Errorf("request budget of %v exhausted before an attempt could run", budget)
+		return nil, fmt.Errorf("request budget of %v exhausted before an attempt could run", budget.Round(time.Millisecond))
 	}
-	return nil, fmt.Errorf("failed within budget %v (max %d retries): %w", budget, p.MaxRetries, lastErr)
+	return nil, forwardFailure(time.Since(started), attempts, p.MaxRetries, budget, lastErr)
+}
+
+// forwardFailure describes a request that no attempt could complete: how long
+// it took, how many attempts ran and what they were allowed. The budget alone
+// read like a duration and made a refused dial look like a ten-second hang.
+func forwardFailure(elapsed time.Duration, attempts, maxRetries int, budget time.Duration, err error) error {
+	return fmt.Errorf("failed after %v (%d attempt(s), budget %v, max %d retries): %w",
+		elapsed.Round(time.Millisecond), attempts, budget.Round(time.Millisecond), maxRetries, err)
 }
 
 // forwardAttempt performs a single request/response exchange with the target.
@@ -1044,8 +1134,10 @@ func (p *ProxyInstance) forwardRequestRTU(tcpReq []byte) ([]byte, error) {
 	unitID := tcpReq[6]
 	budget := p.requestBudget()
 	deadline := time.Now().Add(budget)
+	started := time.Now()
 
 	var lastErr error
+	attempts := 0
 	for attempt := 0; attempt <= p.MaxRetries; attempt++ {
 		if attempt > 0 {
 			backoff := p.retryBackoff(attempt)
@@ -1062,6 +1154,7 @@ func (p *ProxyInstance) forwardRequestRTU(tcpReq []byte) ([]byte, error) {
 			break
 		}
 
+		attempts++
 		tcpResp, err := p.forwardAttemptRTU(rtuReq, unitID, fc, txID, remaining)
 		if err == nil {
 			return tcpResp, nil
@@ -1070,9 +1163,9 @@ func (p *ProxyInstance) forwardRequestRTU(tcpReq []byte) ([]byte, error) {
 	}
 
 	if lastErr == nil {
-		return nil, fmt.Errorf("rtu-tcp: request budget of %v exhausted before an attempt could run", budget)
+		return nil, fmt.Errorf("rtu-tcp: request budget of %v exhausted before an attempt could run", budget.Round(time.Millisecond))
 	}
-	return nil, fmt.Errorf("rtu-tcp: failed within budget %v (max %d retries): %w", budget, p.MaxRetries, lastErr)
+	return nil, fmt.Errorf("rtu-tcp: %w", forwardFailure(time.Since(started), attempts, p.MaxRetries, budget, lastErr))
 }
 
 // maxUnsolicitedDrops is the number of pooled connections in a row that may
