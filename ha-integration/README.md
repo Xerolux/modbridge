@@ -1,12 +1,12 @@
 # ModBridge für Home Assistant
 
-![Version](https://img.shields.io/badge/version-v3.0.0.16-blue) ![License](https://img.shields.io/github/license/Xerolux/ha-modbridge.svg?style=flat-square)
+![Version](https://img.shields.io/github/v/release/Xerolux/ha-modbridge) ![License](https://img.shields.io/github/license/Xerolux/ha-modbridge.svg?style=flat-square)
 
 **[English version below](#english)**
 
 Home-Assistant-Integration für [ModBridge](https://github.com/Xerolux/modbridge) — den Modbus-TCP-Proxy-Manager. Die Integration verbindet sich mit einem laufenden ModBridge-Server (Docker, systemd, beliebig im Netzwerk) und bringt alle Proxys, Statistiken und Steuerungsfunktionen direkt nach Home Assistant.
 
-> **Version:** v3.0.0.16 — diese Integration wird automatisch mit der Version des Original-ModBridge synchronisiert ([Sync-Workflow](.github/workflows/sync-version.yml)).
+> **Version:** Diese Integration erscheint immer in der Version von ModBridge. Der Quellcode liegt im ModBridge-Repository unter [`ha-integration/`](https://github.com/Xerolux/modbridge/tree/main/ha-integration) und wird bei jedem ModBridge-Release automatisch hierher gespiegelt.
 
 ---
 
@@ -70,12 +70,7 @@ action:
 
 ## 🔄 Versionssync mit ModBridge
 
-Die Integration trägt **immer die Version des Original-ModBridge**. Ein GitHub-Workflow prüft täglich `version.txt` im Upstream-Repo und erzeugt bei Abweichung automatisch Commit, Tag und Release. Lokal beim Entwickeln:
-
-```bash
-python scripts/sync_version.py            # erwartet ../modbridge/version.txt
-python scripts/sync_version.py C:/pfad/zum/modbridge
-```
+Die Integration trägt **immer die Version des Original-ModBridge**. Ihr Quellcode liegt im ModBridge-Repository unter [`ha-integration/`](https://github.com/Xerolux/modbridge/tree/main/ha-integration) und wird bei jedem ModBridge-Release automatisch in dieses Repository gespiegelt: gleicher Inhalt, gleicher Tag, gleiches Release. Änderungen an der Integration gehören daher als Pull Request nach [Xerolux/modbridge](https://github.com/Xerolux/modbridge), nicht hierher.
 
 ## 🐛 Troubleshooting
 
@@ -97,4 +92,4 @@ MIT — siehe [LICENSE](LICENSE).
 
 Home Assistant integration for [ModBridge](https://github.com/Xerolux/modbridge) — the Modbus TCP proxy manager. Connects to any running ModBridge server and exposes every proxy as a device with a start/stop switch plus status, request, error, connection, latency and uptime sensors. Server-level diagnostics, restart buttons and full service coverage (`start/stop/restart/pause/resume` per proxy, bulk actions, system restart) are included. Sessions are kept alive automatically with re-login and re-auth flows.
 
-**Version:** v3.0.0.16 — kept in lockstep with upstream ModBridge via a daily sync workflow.
+**Version:** Kept in lockstep with upstream ModBridge. The source lives in the ModBridge repository under [`ha-integration/`](https://github.com/Xerolux/modbridge/tree/main/ha-integration) and every ModBridge release is mirrored here with the same tag and release.

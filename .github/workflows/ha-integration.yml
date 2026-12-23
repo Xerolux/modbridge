@@ -1,0 +1,110 @@
+name: Publish Home Assistant integration
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Published GitHub release tag
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag (e.g. v3.0.0.18)
+        type: string
+        required: true
+
+# Xerolux/ha-modbridge is the repository HACS installs from, and HACS needs
+# custom_components/ in the root of its own repository. The source of the
+# integration lives in ha-integration/ here; every release copies that
+# directory, as it is at the release tag, into the root of the mirror and tags
+# it the same. The workflows of the mirror are not part of the copy.
+jobs:
+  publish:
+    name: Mirror to ha-modbridge
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # Releases queue up here as in auto-release: a run must never cancel one
+    # that is still pushing.
+    concurrency:
+      group: publish-ha-integration
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.PAT_TOKEN }}
+      TAG: ${{ inputs.tag }}
+      MIRROR: Xerolux/ha-modbridge
+    steps:
+      - name: Validate tag
+        run: |
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "::error::Invalid release tag: $TAG"
+            exit 1
+          fi
+
+      # GITHUB_TOKEN cannot write another repository, and a push made with it
+      # would not start the validation workflow there either.
+      - name: Check that the token can write the mirror
+        run: |
+          WRITABLE=$(gh api "repos/${MIRROR}" --jq '.permissions.push' 2>/dev/null || true)
+          if [[ "$WRITABLE" != "true" ]]; then
+            echo "::error::PAT_TOKEN cannot write to ${MIRROR}. It needs a token with contents: write on that repository."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Copy the integration into the mirror
+        run: |
+          # The helper reads the token from the environment when git asks for
+          # it, so the token reaches neither a .git/config nor a remote URL.
+          CREDENTIAL='!f() { test "$1" = get && echo "username=x-access-token" && echo "password=${GH_TOKEN}"; }; f'
+          git -c credential.helper="$CREDENTIAL" clone --depth 1 "https://github.com/${MIRROR}.git" mirror
+          git -C mirror config credential.helper "$CREDENTIAL"
+          # By checksum, not by size and time: the manifest keeps its length
+          # when the build number rises, and the clone is moments old.
+          rsync -arc --delete --exclude=.git/ --exclude=.github/ ha-integration/ mirror/
+
+      - name: Commit and tag
+        id: mirror
+        working-directory: mirror
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          VERSION=${TAG#v}
+          # What the mirror publishes today, not the copy that was just made.
+          CURRENT=$(git show HEAD:custom_components/modbridge/manifest.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
+          # A run that had to wait behind a newer release must not roll the
+          # mirror back.
+          if [[ "$(printf '%s\n' "${VERSION}" "${CURRENT}" | sort -V | tail -n 1)" != "${VERSION}" ]]; then
+            echo "::notice::${MIRROR} is already at v${CURRENT}; ${TAG} is not mirrored."
+            exit 0
+          fi
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::notice::${MIRROR} already carries ${TAG}."
+            exit 0
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::refs/tags/${TAG} is already published in ${MIRROR} with different content. A published tag is not moved."
+            exit 1
+          fi
+
+          git commit -m "chore(release): sync to ModBridge ${TAG}"
+          git tag "${TAG}"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push and release
+        if: steps.mirror.outputs.publish == 'true'
+        working-directory: mirror
+        run: |
+          git push origin HEAD:main "refs/tags/${TAG}"
+          gh release create "${TAG}" --repo "${MIRROR}" \
+            --title "ModBridge Integration ${TAG}" \
+            --notes "Released together with [ModBridge ${TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})."
