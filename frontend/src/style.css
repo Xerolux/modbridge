@@ -83,3 +83,17 @@ body { line-height: 1.55; }
 .data-health button { margin-left: auto; }
 .data-health--stale { border-left: 3px solid var(--warning); }
 .workspace-search { width: min(100%, 32rem); min-height: 44px; padding: .6rem .8rem; border: 1px solid var(--border-soft); border-radius: .6rem; background: var(--bg-input); color: var(--text-primary); }
+
+@media (max-width: 640px) {
+  .data-health {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: .3rem .6rem;
+  }
+  .data-health time { grid-column: 2; font-size: .75rem; }
+  .data-health button { grid-column: 3; grid-row: 1 / 3; }
+}
+:where(.proxy-summary a, .workspace-action, .workspace-search, .logs-ctrl-btn):focus-visible {
+  outline: 3px solid var(--accent-strong);
+  outline-offset: 3px;
+}

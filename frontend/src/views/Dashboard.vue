@@ -1,72 +1,39 @@
 <template>
   <div class="dashboard-container p-2 sm:p-4 flex flex-col gap-4 w-full overflow-x-hidden">
     <DataHealth :busy="refreshing" :failed="refreshFailed" :last-success="lastSuccess"
-      :live="sseConnected === true && !liveStale" @refresh="fetchData(Boolean(error))" />
-    <section class="glass-hero dashboard-hero rounded-[28px] p-5 sm:p-6">
-      <div class="relative z-[1] flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
-        <div class="space-y-3">
-          <div class="inline-flex items-center gap-3 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs uppercase tracking-[0.28em] text-[var(--text-muted)]">
-            <i class="pi pi-th-large"></i>
-            {{ t('dashboard.liveLabel') }}
-            <span v-if="sseConnected !== null" class="flex items-center gap-1.5 ml-1">
-              <span class="status-dot" :class="sseConnected ? 'status-dot--running' : 'status-dot--error'"></span>
-              <span>{{ sseConnected ? t('common.connected') : t('common.disconnected') }}</span>
-            </span>
-          </div>
-          <div>
-            <h1 class="text-2xl sm:text-3xl font-bold text-surface-900 dark:text-white">{{ t('dashboard.title') }}</h1>
-            <p class="mt-2 max-w-2xl text-sm sm:text-base text-surface-600 dark:text-surface-300">
-              {{ t('dashboard.subtitle') }}
-            </p>
-          </div>
-        </div>
-
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div class="dashboard-stat">
-            <span class="dashboard-stat-label">{{ t('widget.widgets') }}</span>
-            <strong class="dashboard-stat-value">{{ widgets.length }}</strong>
-          </div>
-          <div class="dashboard-stat">
-            <span class="dashboard-stat-label">{{ t('widget.proxies') }}</span>
-            <strong class="dashboard-stat-value">{{ proxies.length }}</strong>
-          </div>
-          <div class="dashboard-stat">
-            <span class="dashboard-stat-label">{{ t('common.running') }}</span>
-            <strong class="dashboard-stat-value">{{ runningProxyCount }}</strong>
-          </div>
-          <div class="dashboard-stat">
-            <span class="dashboard-stat-label">{{ t('dashboard.layout') }}</span>
-            <strong class="dashboard-stat-value">{{ isMobileLayout ? t('dashboard.layoutLocked') : t('dashboard.layoutDrag') }}</strong>
-          </div>
-        </div>
+      :live="sseConnected" polling @refresh="fetchData(Boolean(error))" />
+    <section class="glass-hero dashboard-hero p-4 sm:p-5">
+      <div class="relative z-[1] grid gap-4">
+        <h1 class="text-2xl font-bold text-[var(--text-primary)]">{{ t('dashboard.title') }}</h1>
+        <ProxyStatusBar :proxies="proxies" />
       </div>
     </section>
 
-    <div class="dashboard-header flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+    <div class="dashboard-header flex flex-wrap justify-between items-center gap-3">
       <div class="space-y-1">
         <h2 class="text-xl font-bold text-surface-900 dark:text-white">{{ t('dashboard.workspace') }}</h2>
       </div>
 
-      <div class="flex flex-wrap gap-2 sm:gap-3 w-full lg:w-auto">
+      <div class="dashboard-actions flex flex-wrap gap-2 sm:gap-3 w-full lg:w-auto">
         <Button
-          v-if="errorProxyCount > 0"
+          v-if="errorProxyCount > 0 && auth.hasPermission('logs:view')"
           :label="t('dashboard.showErrors')"
           icon="pi pi-exclamation-triangle"
           severity="danger"
           outlined
           @click="goToLogs"
-          class="flex-1 sm:flex-none"
+          class="w-full sm:w-auto"
         />
         <Button
           icon="pi pi-cog"
           @click="showConfigPanel = true"
-          class="flex-1 sm:flex-none"
+          class="shrink-0"
           severity="secondary"
           :aria-label="t('dashboard.proxyConfigTooltip')"
           v-tooltip.bottom="t('dashboard.proxyConfigTooltip')"
         />
-        <Button :label="t('dashboard.addWidget')" icon="pi pi-plus" @click="openAddWidget" class="flex-1 sm:flex-none" />
-        <Button :label="t('dashboard.resetLayout')" icon="pi pi-refresh" @click="resetLayout" severity="secondary" class="flex-1 sm:flex-none" />
+        <Button :label="t('dashboard.addWidget')" icon="pi pi-plus" @click="openAddWidget" class="grow sm:grow-0" />
+        <Button :label="t('dashboard.resetLayout')" icon="pi pi-refresh" :disabled="loading || !!error" @click="resetLayout" severity="secondary" class="w-full sm:w-auto" />
       </div>
     </div>
 
@@ -97,7 +64,7 @@
             <span class="status-dot" :class="isMobileLayout ? 'status-dot--unknown' : 'status-dot--running'"></span>
             <span>{{ isMobileLayout ? t('dashboard.mobileLayoutActive') : t('dashboard.dragDropActive') }}</span>
           </div>
-          <div class="text-xs uppercase tracking-[0.22em] text-[var(--text-muted)]">
+          <div v-if="!isMobileLayout" class="text-xs text-[var(--text-muted)]">
             {{ layoutHint }}
           </div>
         </div>
@@ -172,8 +139,11 @@
 </template>
 
 <script setup>
+import ProxyStatusBar from '../components/ProxyStatusBar.vue';
 import DataHealth from '../components/DataHealth.vue';
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useConfirm } from 'primevue/useconfirm';
+import { useAuthStore } from '../stores/auth';
 import { useRouter } from 'vue-router';
 import { useI18n } from "vue-i18n";
 import { GridStack } from 'gridstack';
@@ -191,6 +161,8 @@ import { useAppStore } from '../stores/appStore';
 
 const STORAGE_KEY = 'dashboard_layout_v2';
 const router = useRouter();
+const auth = useAuthStore();
+const confirm = useConfirm();
 const { t } = useI18n();
 const appStore = useAppStore();
 
@@ -209,12 +181,10 @@ const errorMessage = ref('');
 const layoutEditing = ref(false);
 const isMobileLayout = ref(window.innerWidth <= BREAKPOINTS.MOBILE);
 const sseConnected = ref(null);
-const liveStale = ref(false);
 let sseDisconnect = null;
 let sseWatchdogStop = null;
 let unwatchData = null;
 let unwatchConnected = null;
-let unwatchLiveness = null;
 let gridInitialized = false;
 let fetchVersion = 0;
 let disposed = false;
@@ -224,7 +194,6 @@ let sseBatchFrame = null;
 
 // O(1) proxy lookup map — avoids O(n) find() calls inside per-widget render functions
 const proxyMap = computed(() => new Map(proxies.value.map(p => [p.id, p])));
-const runningProxyCount = computed(() => proxies.value.filter(proxy => proxy.status === 'Running').length);
 const errorProxyCount = computed(() => proxies.value.filter(proxy => proxy.status === 'Error').length);
 const availableProxyOptions = computed(() => {
   const usedIds = new Set(widgets.value.map(widget => widget.proxy_id));
@@ -233,7 +202,6 @@ const availableProxyOptions = computed(() => {
     .map(proxy => ({ name: proxy.name, id: proxy.id }));
 });
 const layoutHint = computed(() => {
-  if (isMobileLayout.value) return t('dashboard.layoutHintTouch');
   if (layoutEditing.value) return t('dashboard.layoutHintDropZone');
   return t('dashboard.layoutHintDrag');
 });
@@ -348,28 +316,16 @@ onMounted(async () => {
     if (!error.value) loadGrid(layoutToLoad);
     window.addEventListener('resize', handleResize);
 
-    const { data, disconnect, isConnected, lastMessageAt } = useEventSource('/api/proxies/stream');
+    const { data, disconnect, isConnected } = useEventSource('/api/proxies/stream');
     sseDisconnect = disconnect;
 
-    unwatchConnected = watch(isConnected, (val) => { sseConnected.value = val; });
+    unwatchConnected = watch(isConnected, val => { sseConnected.value = val; }, { immediate: true });
 
-    // Polling fallback: if SSE drops or stops delivering data for >30s, poll
-    // /api/proxies periodically so the dashboard never freezes on stale data.
-    let watchdogTimer = null;
-    const LIVE_STALE_MS = 30000;
-    const checkLiveness = () => {
-      const now = Date.now();
-      const stale = !isConnected.value || lastMessageAt.value === 0 || (now - lastMessageAt.value) > LIVE_STALE_MS;
-      liveStale.value = stale;
-      if (stale && !error.value && !document.hidden && !disposed) {
-        // Best-effort refresh; ignore errors (toast already handled centrally).
-        fetchData(false).catch(() => {});
-      }
-    };
-    watchdogTimer = setInterval(checkLiveness, 15000);
-    sseWatchdogStop = () => { if (watchdogTimer) clearInterval(watchdogTimer); };
-    // Also react immediately when connectivity toggles.
-    unwatchLiveness = watch(isConnected, () => checkLiveness());
+    // Lifecycle events arrive over SSE, request and client counts only via REST.
+    const statsTimer = setInterval(() => {
+      if (!error.value && !document.hidden && !disposed && !layoutEditing.value) fetchData();
+    }, 15000);
+    sseWatchdogStop = () => clearInterval(statsTimer);
 
     const flushSSEUpdates = () => {
       pendingSSEUpdates.forEach((proxyData) => updateProxyCollection(proxyData));
@@ -429,7 +385,6 @@ onUnmounted(() => {
   fetchVersion++;
   if (unwatchData) unwatchData();
   if (unwatchConnected) unwatchConnected();
-  if (unwatchLiveness) unwatchLiveness();
   if (sseBatchFrame) cancelAnimationFrame(sseBatchFrame);
   if (sseWatchdogStop) sseWatchdogStop();
   window.removeEventListener('resize', handleResize);
@@ -561,9 +516,9 @@ const fetchData = async (isInitial = false, shareInitial = false) => {
     if (isInitial) loading.value = false;
     await nextTick();
     if (disposed) return;
-    if (grid.value) {
+    if (grid.value && isInitial) {
       grid.value.onResize();
-      if (isInitial && !widgets.value.length && proxies.value.length) {
+      if (!widgets.value.length && proxies.value.length) {
         const saved = getStoredLayout();
         loadGrid(saved.length ? saved : buildDefaultLayout(proxies.value));
       }
@@ -573,7 +528,6 @@ const fetchData = async (isInitial = false, shareInitial = false) => {
     const errorData = requestError.response?.data;
     refreshFailed.value = true;
     error.value = isInitial || !gridInitialized;
-    liveStale.value = true;
     errorMessage.value = typeof errorData === 'string' ? errorData : requestError.message || t('common.error');
     if (isInitial) loading.value = false;
     // No rethrow: fetchData is also used directly as a template event handler
@@ -589,7 +543,7 @@ const getWidgetValue = (widget) => {
   if (proxy.status === 'Running') {
     return `${formatNumber(proxy.requests || 0)} ${t("units.requests")}`;
   }
-  return proxy.status;
+  return ['Error', 'Stopped'].includes(proxy.status) ? t('control.' + proxy.status.toLowerCase()) : proxy.status;
 };
 
 const getWidgetConnections = (widget) => {
@@ -649,14 +603,22 @@ const removeWidget = (id) => {
   saveLayout();
 };
 
-const resetLayout = () => {
+const resetLayout = () => confirm.require({
+  header: t('dashboard.resetLayout'),
+  message: t('dashboard.resetConfirm'),
+  rejectLabel: t('common.cancel'),
+  acceptLabel: t('dashboard.resetLayout'),
+  accept: restoreDefaultLayout,
+});
+
+const restoreDefaultLayout = () => {
   localStorage.removeItem(STORAGE_KEY);
   loadGrid(buildDefaultLayout(proxies.value));
   saveLayout();
 };
 
 const goToLogs = () => {
-  router.push('/logs');
+  router.push({ path: '/logs', query: { level: 'ERROR' } });
 };
 </script>
 
@@ -667,36 +629,9 @@ const goToLogs = () => {
 }
 
 .dashboard-hero,
-.dashboard-stage,
-.dashboard-stat {
+.dashboard-stage {
   position: relative;
   overflow: hidden;
-}
-
-.dashboard-stat {
-  border-radius: 12px;
-  padding: 0.9rem 1rem;
-  background: var(--bg-panel-item);
-  border: 1px solid var(--border-subtle);
-}
-
-.dashboard-stat-label {
-  display: block;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-muted);
-}
-
-.dashboard-stat-value {
-  display: block;
-  margin-top: 0.45rem;
-  font-size: 1.2rem;
-  font-weight: 800;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .loading-spinner {

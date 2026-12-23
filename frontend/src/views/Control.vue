@@ -1,57 +1,28 @@
 <template>
     <div class="p-2 sm:p-4 flex flex-col gap-4 w-full min-w-0">
-    <DataHealth :failed="loadFailed" :last-success="lastSuccess" :live="sseConnected !== false && !liveStale" @refresh="fetchProxies" />
+        <DataHealth :failed="loadFailed" :last-success="lastSuccess" :live="sseConnected" polling @refresh="fetchProxies" />
 
         <!-- ── Hero ────────────────────────────────────────────────── -->
-        <section class="glass-hero rounded-[28px] p-5 sm:p-6">
-            <div class="relative z-[1] flex flex-col gap-5 xl:flex-row xl:items-end xl:justify-between">
-                <div class="space-y-3">
-                    <div class="inline-flex items-center gap-3 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs uppercase tracking-[0.28em] text-[var(--text-muted)]">
-                        <i class="pi pi-sliders-h"></i>
-                        {{ t('control.badge') }}
-                        <span v-if="sseConnected !== null" class="flex items-center gap-1.5 ml-1">
-                            <span class="status-dot" :class="sseConnected ? 'status-dot--running' : 'status-dot--error'"></span>
-                            <span>{{ sseConnected ? t('common.connected') : t('common.disconnected') }}</span>
-                        </span>
-                    </div>
-                    <div>
-                        <h1 class="text-2xl sm:text-3xl font-bold text-[var(--text-primary)]">{{ $t('control.title') }}</h1>
-                        <p class="mt-2 text-sm sm:text-base text-[var(--text-secondary)]">{{ $t('control.subtitle') }}</p>
-                    </div>
-                </div>
-                <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div class="ctrl-stat">
-                        <span class="ctrl-stat-label">{{ $t('control.total') }}</span>
-                        <strong class="ctrl-stat-value">{{ proxies.length }}</strong>
-                    </div>
-                    <div class="ctrl-stat">
-                        <span class="ctrl-stat-label">{{ $t('control.running') }}</span>
-                        <strong class="ctrl-stat-value" style="color:var(--success)">{{ runningCount }}</strong>
-                    </div>
-                    <div class="ctrl-stat">
-                        <span class="ctrl-stat-label">{{ $t('control.stopped') }}</span>
-                        <strong class="ctrl-stat-value" style="color:var(--warning)">{{ stoppedCount }}</strong>
-                    </div>
-                    <div class="ctrl-stat">
-                        <span class="ctrl-stat-label">{{ $t('control.error') }}</span>
-                        <strong class="ctrl-stat-value" style="color:var(--danger)">{{ errorCount }}</strong>
-                    </div>
-                </div>
+        <section class="glass-hero control-hero p-4 sm:p-5">
+            <div class="relative z-[1] grid gap-4">
+                <h1 class="text-2xl font-bold text-[var(--text-primary)]">{{ t('control.title') }}</h1>
+                <ProxyStatusBar :proxies="proxies" :selected="statusFilter" />
             </div>
         </section>
 
         <!-- ── Toolbar ─────────────────────────────────────────────── -->
-        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <div class="flex flex-col xl:flex-row items-stretch xl:items-center gap-3">
             <div class="relative flex-1 min-w-0">
                 <i class="pi pi-search absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] text-sm pointer-events-none"></i>
                 <input
                     v-model="searchQuery"
                     type="search"
-                    :placeholder="$t('control.searchPlaceholder')"
+                    :placeholder="t('control.searchPlaceholder')"
+                    :aria-label="t('control.searchPlaceholder')"
                     class="ctrl-search w-full"
                 />
             </div>
-            <div class="flex flex-wrap gap-2">
+            <div class="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                 <Button
                     v-if="auth.hasPermission('proxy:edit')"
                     :icon="editMode ? 'pi pi-lock' : 'pi pi-pencil'"
@@ -71,7 +42,7 @@
                 <Button
                     v-if="auth.hasPermission('proxy:control')"
                     icon="pi pi-play"
-                    severity="success"
+                    severity="success" outlined
                     :label="$t('control.startAll')"
                     @click="controlAllProxies('start_all')"
                     class="text-sm shrink-0"
@@ -79,7 +50,7 @@
                 <Button
                     v-if="auth.hasPermission('proxy:control')"
                     icon="pi pi-stop"
-                    severity="danger"
+                    severity="danger" outlined
                     :label="$t('control.stopAll')"
                     @click="controlAllProxies('stop_all')"
                     class="text-sm shrink-0"
@@ -93,7 +64,8 @@
             <!-- No search results -->
             <div v-if="filteredGroups.length === 0" class="glass-panel rounded-[28px] p-8 text-center relative z-[1]">
                 <i class="pi pi-search text-2xl text-[var(--text-muted)] mb-3 block"></i>
-                <p class="text-[var(--text-secondary)] text-sm">{{ $t('control.noResults', { query: searchQuery }) }}</p>
+                <p role="status" class="mb-3">{{ t('control.noMatches') }}</p>
+                <button class="workspace-action" @click="clearFilters">{{ t('control.clearFilters') }}</button>
             </div>
 
             <Tabs v-else v-model:value="activeGroup">
@@ -146,7 +118,7 @@
                                         </div>
                                         <div class="proxy-status-badge shrink-0" :class="`proxy-status-badge--${proxy.status?.toLowerCase()}`">
                                             <span class="status-dot" :class="`status-dot--${proxy.status === 'Running' ? 'running' : proxy.status === 'Error' ? 'error' : proxy.status === 'Stopped' ? 'stopped' : 'unknown'}`"></span>
-                                            {{ proxy.status }}
+                                            {{ ['Running', 'Stopped', 'Error'].includes(proxy.status) ? t('control.' + proxy.status.toLowerCase()) : proxy.status }}
                                         </div>
                                     </div>
 
@@ -421,6 +393,7 @@
 </template>
 
 <script setup>
+import ProxyStatusBar from '../components/ProxyStatusBar.vue';
 import PageState from '../components/PageState.vue';
 import DataHealth from '../components/DataHealth.vue';
 import { ref, onMounted, onUnmounted, watch, computed, nextTick } from 'vue';
@@ -441,6 +414,7 @@ import Tab from 'primevue/tab';
 import TabPanels from 'primevue/tabpanels';
 import TabPanel from 'primevue/tabpanel';
 import { useToast } from 'primevue/usetoast';
+import { useRoute, useRouter } from 'vue-router';
 import { useConfirm } from 'primevue/useconfirm';
 import { useI18n } from 'vue-i18n';
 import { VueDraggable } from 'vue-draggable-plus';
@@ -460,18 +434,20 @@ const searchQuery = ref('');
 const loadFailed = ref(false);
 const lastSuccess = ref(null);
 const sseConnected = ref(null);
-const liveStale = ref(false);
 
-const runningCount = computed(() => proxies.value.filter(p => p.status === 'Running').length);
-const stoppedCount = computed(() => proxies.value.filter(p => p.status === 'Stopped').length);
-const errorCount   = computed(() => proxies.value.filter(p => p.status === 'Error').length);
+const route = useRoute();
+const router = useRouter();
+const statusFilter = computed(() => ['Running', 'Stopped', 'Error'].includes(route.query.status) ? route.query.status : '');
+const clearFilters = () => {
+    searchQuery.value = '';
+    router.replace('/control');
+};
 const toast = useToast();
 const confirm = useConfirm();
 let disconnectFn = null;
 const pendingTimers = [];
 let disposed = false;
 let watchdogTimer = null;
-let unwatchConnectedLive = null;
 
 const testingProxy = ref(null);
 const connectionStatus = ref({});
@@ -666,7 +642,7 @@ const currentProxy = ref(null);
 const proxyLogs = ref([]);
 
 const groups = computed(() => {
-    const groupMap = {};
+    const groupMap = Object.create(null);
     proxies.value.forEach(proxy => {
         let proxyGroups = [t('control.ungrouped')];
         if (proxy.tags && proxy.tags.length > 0) {
@@ -694,15 +670,14 @@ const groups = computed(() => {
 
 const filteredGroups = computed(() => {
     const q = searchQuery.value.trim().toLowerCase();
-    if (!q) return groups.value;
+    if (!q && !statusFilter.value) return groups.value;
     return groups.value
         .map(group => ({
             ...group,
             proxies: group.proxies.filter(p =>
-                p.name.toLowerCase().includes(q) ||
-                p.listen_addr.toLowerCase().includes(q) ||
-                p.target_addr.toLowerCase().includes(q) ||
-                (p.description || '').toLowerCase().includes(q)
+                (!statusFilter.value || p.status === statusFilter.value) &&
+                (!q || [p.name, p.id, p.listen_addr, p.target_addr, p.description, group.name]
+                    .some(value => value?.toLowerCase().includes(q)))
             )
         }))
         .filter(group => group.proxies.length > 0);
@@ -804,30 +779,16 @@ onMounted(async () => {
     if (disposed) return;
     loading.value = false;
 
-    const { data, disconnect, isConnected, lastMessageAt } = useEventSource('/api/proxies/stream');
+    const { data, disconnect, isConnected } = useEventSource('/api/proxies/stream');
     disconnectFn = disconnect;
 
-    // Polling fallback: if SSE drops or stops delivering data for >30s, poll
-    // /api/proxies periodically so the control view never freezes on stale data.
-    const LIVE_STALE_MS = 30000;
-    const checkLiveness = () => {
-        const now = Date.now();
-        const stale = !isConnected.value || lastMessageAt.value === 0 || (now - lastMessageAt.value) > LIVE_STALE_MS;
-        liveStale.value = stale;
-        if (stale && !document.hidden && !disposed) {
-            fetchProxies();
-        }
-    };
-    watchdogTimer = setInterval(checkLiveness, 15000);
-    // Also react immediately when connectivity toggles.
-    unwatchConnectedLive = watch(isConnected, () => checkLiveness());
-
-    unwatchConnected = watch(isConnected, (connected) => {
+    watchdogTimer = setInterval(() => {
+        if (!isConnected.value && !document.hidden && !disposed) fetchProxies();
+    }, 15000);
+    unwatchConnected = watch(isConnected, (connected, previous) => {
         sseConnected.value = connected;
-        if (!connected) {
-            console.warn('SSE connection lost');
-        }
-    });
+        if (connected && previous === false && !document.hidden && !disposed) fetchProxies();
+    }, { immediate: true });
 
     unwatchData = watch(data, (eventData) => {
         if (!eventData) return;
@@ -866,7 +827,6 @@ onUnmounted(() => {
         calibrationTimer = null;
     }
     if (watchdogTimer) clearInterval(watchdogTimer);
-    if (unwatchConnectedLive) unwatchConnectedLive();
     if (unwatchConnected) unwatchConnected();
     if (unwatchData) unwatchData();
     if (proxyBatchFrame) cancelAnimationFrame(proxyBatchFrame);
@@ -1097,28 +1057,6 @@ const testConnectivity = async (proxy) => {
 </script>
 
 <style scoped>
-/* ── Hero stats ──────────────────────────────────────────────────── */
-.ctrl-stat {
-    border-radius: 20px;
-    padding: 0.9rem 1rem;
-    background: var(--bg-panel-item);
-    border: 1px solid var(--border-subtle);
-}
-.ctrl-stat-label {
-    display: block;
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.2em;
-    color: var(--text-muted);
-}
-.ctrl-stat-value {
-    display: block;
-    margin-top: 0.4rem;
-    font-size: 1.2rem;
-    font-weight: 800;
-    color: var(--text-primary);
-}
-
 /* ── Search input ───────────────────────────────────────────────── */
 .ctrl-search {
     height: 2.75rem;

@@ -1177,6 +1177,12 @@ func (s *Server) handleProxiesStream(w http.ResponseWriter, r *http.Request) {
 	ch := s.mgr.GetProxyEventsSubscription()
 	defer s.mgr.UnsubscribeProxyEvents(ch)
 
+	// Let the browser distinguish an idle stream from a pending handshake.
+	if err := writeSSEHeartbeat(w); err != nil {
+		return
+	}
+	flusher.Flush()
+
 	// Idle timeout: the timer is reset by data events only. Heartbeats keep
 	// the connection alive in the meantime but must not postpone the timeout.
 	timeout := time.NewTimer(s.streamIdleTimeout)
@@ -1684,6 +1690,12 @@ func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
 
 	ch := s.log.Subscribe()
 	defer s.log.Unsubscribe(ch)
+
+	// Let the browser distinguish an idle stream from a pending handshake.
+	if err := writeSSEHeartbeat(w); err != nil {
+		return
+	}
+	flusher.Flush()
 
 	// Idle timeout: the timer is reset by data events only. Heartbeats keep
 	// the connection alive in the meantime but must not postpone the timeout.

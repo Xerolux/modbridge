@@ -4,7 +4,7 @@ import { createI18n } from 'vue-i18n';
 const de = {
   onlineUpdate: { hint: 'Updates herunterladen, per SHA256 prüfen und installieren. Der Dienst startet anschließend neu. Die Installation benötigt Schreibrechte am Programmverzeichnis und einen Dienstmanager mit automatischem Neustart; Docker-Images bitte über die Containerverwaltung aktualisieren.', verified: 'Update abgeschlossen: Die neue Version läuft.', timeout: 'Die neue Version konnte noch nicht bestätigt werden. Prüfe den Dienst und dessen Neustart-Konfiguration, bevor du erneut installierst.' },
   setup: {"title":"Ersten Proxy einrichten","progress":"Einrichtungsschritte","step1":"Verbindung","step2":"Prüfen","step3":"Diagnose","name":"Name","listen":"Lokale Listen-Adresse","target":"Zielgerät","addressHint":"Host und Port angeben, z. B. 192.168.1.100:502 oder [::1]:502. Für die lokale Adresse ist auch :5020 möglich.","next":"Weiter","back":"Zurück","review":"Verbindung prüfen","disabledHint":"Der Proxy wird zunächst deaktiviert gespeichert. Dadurch startet noch kein Datenverkehr zum Gerät.","save":"Proxy speichern","saved":"Proxy wurde gespeichert","savedHint":"Aktiviere und starte den Proxy anschließend unter Steuerung, wenn die Verbindung bereit ist.","startError":"Der Proxy wurde gespeichert, aber der automatische Start ist fehlgeschlagen: {error}","probeHint":"Die Diagnose öffnet nur eine TCP-Verbindung zu diesem Ziel. Sie liest oder schreibt keine Modbus-Register.","diagnose":"Zielverbindung prüfen","finish":"Zur Steuerung","reachable":"TCP-Verbindung erfolgreich. Die Modbus-Kommunikation wurde noch nicht geprüft.","unreachable":"Ziel derzeit nicht erreichbar.","diagnosisHint":"Prüfe Zieladresse, Port, Netzwerkverbindung und Firewall. Du kannst den Test erneut ausführen."},
-  workspace: {"loading":"Daten werden geladen","loadingHint":"Die Verbindung zum Server wird hergestellt.","failed":"Daten konnten nicht geladen werden","failureHint":"Prüfe die Verbindung und versuche es erneut. Vorhandene Daten bleiben erhalten.","empty":"Keine Einträge","emptyHint":"Es liegen noch keine Daten vor oder keine Einträge passen zur Suche.","retry":"Aktualisieren","refreshing":"Wird aktualisiert …","stale":"Aktualisierung fehlgeschlagen · angezeigte Daten können veraltet sein","reconnecting":"Live-Verbindung unterbrochen · Wiederverbindung läuft","ready":"Daten verfügbar","lastSuccess":"Zuletzt erfolgreich:","search":"Einträge durchsuchen","setup":"Proxy einrichten"},
+  workspace: {"loading":"Daten werden geladen","loadingHint":"Die Verbindung zum Server wird hergestellt.","failed":"Daten konnten nicht geladen werden","failureHint":"Prüfe die Verbindung und versuche es erneut. Vorhandene Daten bleiben erhalten.","empty":"Keine Einträge","emptyHint":"Es liegen noch keine Daten vor oder keine Einträge passen zur Suche.","retry":"Aktualisieren","refreshing":"Wird aktualisiert …","stale":"Aktualisierung fehlgeschlagen · angezeigte Daten können veraltet sein","connecting":"Live-Updates starten …","live":"Live-Updates aktiv","polling":"Live-Updates pausiert · Abruf alle 15 s","reconnecting":"Live-Updates pausiert · verbinde erneut …","ready":"Daten verfügbar","lastSuccess":"Letzter Abruf:","search":"Einträge durchsuchen","setup":"Proxy einrichten"},
   navigation: {
     loading: 'Seite wird geladen …',
     failed: 'Die Seite konnte nicht geladen werden.',
@@ -53,6 +53,7 @@ const de = {
 
   // Dashboard
   dashboard: {
+    resetConfirm: 'Das Standardlayout ersetzt deine Widget-Auswahl und Anordnung. Fortfahren?',
     title: 'Dashboard',
     liveLabel: 'Live Dashboard',
     subtitle: 'Widgets per Drag-and-Drop anordnen',
@@ -236,6 +237,9 @@ const de = {
 
   // Control
   control: {
+    byStatus: 'Proxies nach Status anzeigen',
+    clearFilters: 'Filter löschen',
+    noMatches: 'Keine Treffer für diese Filter',
     centerLabel: 'Control Center',
     title: 'Steuerung',
     subtitle: 'Modbus TCP Proxies verwalten und überwachen',
@@ -574,6 +578,8 @@ const de = {
 
   // Logs view
   logs: {
+    allLevels: 'Alle Stufen',
+    allSources: 'Alle Quellen',
     badge: 'System Logs',
     title: 'Systemlogs',
     refresh: 'Aktualisieren',
@@ -775,7 +781,7 @@ const de = {
 const en = {
   onlineUpdate: { hint: 'Download, verify SHA256 checksums and install updates. The service then restarts. Installation requires a writable program directory and a service manager with automatic restart; update Docker images through your container manager.', verified: 'Update completed: The new version is running.', timeout: 'The new version could not be confirmed yet. Check the service and its restart configuration before installing again.' },
   setup: {"title":"Set up your first proxy","progress":"Setup steps","step1":"Connection","step2":"Review","step3":"Diagnostics","name":"Name","listen":"Local listen address","target":"Target device","addressHint":"Enter a host and port, e.g. 192.168.1.100:502 or [::1]:502. The local address also accepts :5020.","next":"Continue","back":"Back","review":"Review connection","disabledHint":"The proxy is initially saved disabled. No device traffic starts yet.","save":"Save proxy","saved":"Proxy saved","savedHint":"Enable and start the proxy under Control when the connection is ready.","startError":"The proxy was saved, but auto-start failed: {error}","probeHint":"Diagnostics opens only a TCP connection to this target. It does not read or write Modbus registers.","diagnose":"Test target connection","finish":"Open Control","reachable":"TCP connection succeeded. Modbus communication has not been tested.","unreachable":"Target is currently unreachable.","diagnosisHint":"Check the target address, port, network connection and firewall. You can run the test again."},
-  workspace: {"loading":"Loading data","loadingHint":"Connecting to the server.","failed":"Could not load data","failureHint":"Check your connection and try again. Existing data is preserved.","empty":"No entries","emptyHint":"No data is available yet or no entries match your search.","retry":"Refresh","refreshing":"Refreshing …","stale":"Refresh failed · displayed data may be out of date","reconnecting":"Live connection interrupted · reconnecting","ready":"Data available","lastSuccess":"Last successful update:","search":"Search entries","setup":"Set up proxy"},
+  workspace: {"loading":"Loading data","loadingHint":"Connecting to the server.","failed":"Could not load data","failureHint":"Check your connection and try again. Existing data is preserved.","empty":"No entries","emptyHint":"No data is available yet or no entries match your search.","retry":"Refresh","refreshing":"Refreshing …","stale":"Refresh failed · displayed data may be out of date","connecting":"Connecting to live updates…","live":"Live updates active","polling":"Live updates paused · polling every 15 s","reconnecting":"Live updates paused · reconnecting…","ready":"Data available","lastSuccess":"Last fetch:","search":"Search entries","setup":"Set up proxy"},
   navigation: {
     loading: 'Loading page …',
     failed: 'The page could not be loaded.',
@@ -824,6 +830,7 @@ const en = {
 
   // Dashboard
   dashboard: {
+    resetConfirm: 'Replace your widget selection and arrangement with the default layout?',
     title: 'Dashboard',
     liveLabel: 'Live Dashboard',
     subtitle: 'Organize widgets with drag-and-drop',
@@ -1007,6 +1014,9 @@ const en = {
 
   // Control
   control: {
+    byStatus: 'Show proxies by status',
+    clearFilters: 'Clear filters',
+    noMatches: 'No matches for these filters',
     centerLabel: 'Control Center',
     title: 'Control',
     subtitle: 'Manage and monitor Modbus TCP proxies',
@@ -1345,6 +1355,8 @@ const en = {
 
   // Logs view
   logs: {
+    allLevels: 'All levels',
+    allSources: 'All sources',
     badge: 'System Logs',
     title: 'System Logs',
     refresh: 'Refresh',

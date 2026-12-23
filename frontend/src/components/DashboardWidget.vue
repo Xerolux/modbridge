@@ -39,13 +39,13 @@ const statusDotClass = {
     <div class="relative z-[1] flex h-full flex-col justify-between p-4 sm:p-5">
       <!-- Header -->
       <div class="flex flex-col items-start gap-2 pr-7">
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 w-full flex-1">
           <div class="text-[0.68rem] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)] mb-1.5">{{ t('widget.proxyLabel') }}</div>
-          <div class="text-base font-bold text-[var(--text-primary)] break-words leading-snug" :title="title">{{ title }}</div>
+          <div class="line-clamp-2 text-base font-bold text-[var(--text-primary)] break-words leading-snug" :title="title">{{ title }}</div>
         </div>
         <div :class="statusClass[status] || statusClass.Unknown" class="shrink-0">
           <span :class="statusDotClass[status] || statusDotClass.Unknown"></span>
-          {{ status }}
+          {{ ['Running', 'Stopped', 'Error'].includes(status) ? t('control.' + status.toLowerCase()) : status }}
         </div>
       </div>
 

@@ -26,6 +26,8 @@ for (const width of [360, 768, 1440]) {
       expect(Date.now() - started, `route ${path} should render within 5 seconds`).toBeLessThan(5000);
       if (path === '/') {
         await expect(page.locator('.widget-shell')).toHaveCount(1);
+        expect(await page.locator('.dashboard-actions button').evaluateAll(buttons =>
+          buttons.every(button => button.scrollWidth <= button.clientWidth + 1))).toBe(true);
         await page.screenshot({ path: `test-results/dashboard-${width}.png`, fullPage: true });
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -135,4 +137,78 @@ test('security settings remove only the wildcard and show when a restart is requ
   await expect(page.getByText('Starte ModBridge neu', { exact: false })).toBeVisible();
   expect(saved.cors_allowed_origins).toEqual(['https://panel.example.net:8443']);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('status links filter groups, combine with search and clear on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await mockApi(page);
+  const failed = { ...proxies[0], id: 'offline', name: 'Navigator', status: 'Error', tags: ['Heating', 'constructor'] };
+  await page.route('**/api/proxies', route => route.fulfill({ json: [...proxies, failed] }));
+  await page.goto('/#/');
+  await page.locator('.proxy-summary').getByRole('link', { name: /Fehler 1/ }).click();
+  await expect(page.locator('.proxy-card:visible')).toHaveCount(1);
+  await expect(page.locator('.proxy-card:visible')).toContainText('Navigator');
+  await page.getByRole('searchbox').fill('meter');
+  await expect(page.locator('.proxy-card:visible')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Filter löschen' }).click();
+  await expect(page.locator('.proxy-summary [aria-current]')).toContainText('Gesamt');
+  await page.getByRole('searchbox').fill('heating');
+  await expect(page.locator('.proxy-card:visible')).toContainText('Navigator');
+  await page.screenshot({ path: 'test-results/control-mobile.png', fullPage: true });
+});
+
+test('dashboard reset can be cancelled and error logs are filterable', async ({ page }) => {
+  await mockApi(page);
+  await page.route('**/api/proxies', route => route.fulfill({ json: [{ ...proxies[0], status: 'Error' }] }));
+  const logs = ['ERROR', 'WARN', 'INFO'].map((level, i) => ({
+    level, timestamp: '2026-12-22T21:07:04Z', proxy_id: i ? 'API' : 'a'.repeat(48), message: i ? 'Started' : 'Connection refused',
+  }));
+  await page.route('**/api/logs', route => route.fulfill({ json: logs }));
+  await page.goto('/#/');
+  await page.getByRole('button', { name: 'Layout zurücksetzen' }).click();
+  await page.getByRole('button', { name: 'Abbrechen' }).click();
+  await expect(page.locator('.widget-shell')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Fehler anzeigen' }).click();
+  await expect(page.locator('.log-row')).toHaveCount(1);
+  await expect(page.locator('.log-row')).toContainText('Connection refused');
+  await page.getByRole('combobox', { name: 'Alle Quellen' }).selectOption('API');
+  await expect(page.locator('.log-row')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Filter löschen' }).click();
+  await expect(page.locator('.log-row')).toHaveCount(3);
+  for (const width of [1440, 360]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect.poll(() => page.locator('.log-list').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.screenshot({ path: 'test-results/logs-' + width + '.png', fullPage: true });
+  }
+});
+
+test('pending stream is neutral, failed stream keeps polling, recovery clears warning', async ({ page }) => {
+  await mockApi(page);
+  await page.clock.install();
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor() { super(); window.stream = this; }
+      close() {}
+    };
+  });
+  let count = 10;
+  await page.route('**/api/proxies', route => route.fulfill({ json: [{ ...proxies[0], requests: count }] }));
+  await page.goto('/#/');
+  const health = page.locator('.data-health');
+  await expect(health).toContainText('Live-Updates starten');
+  await expect(health).not.toHaveClass(/stale/);
+  await page.evaluate(() => window.stream.onopen());
+  await expect(health).toContainText('Live-Updates aktiv');
+  count = 42;
+  await page.clock.fastForward(15100);
+  await expect(page.locator('.widget-shell')).toContainText('42');
+  await page.evaluate(() => window.stream.onerror());
+  await expect(health).toContainText('Abruf alle 15 s');
+  count = 83;
+  await page.clock.fastForward(15100);
+  await expect(page.locator('.widget-shell')).toContainText('83');
+  await expect(health).toHaveClass(/stale/);
+  await page.evaluate(() => window.stream.onopen());
+  await expect(health).toContainText('Live-Updates aktiv');
+  await expect(health).not.toHaveClass(/stale/);
 });

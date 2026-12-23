@@ -265,6 +265,32 @@ func TestLogStreamClosesWhenSessionInvalidated(t *testing.T) {
 	}
 }
 
+func TestStreamsAnnounceConnectionBeforePeriodicHeartbeat(t *testing.T) {
+	server, _, token := newFindingsServer(t, false)
+	server.streamHeartbeatInterval = time.Hour
+	for name, handler := range map[string]http.HandlerFunc{
+		"logs": server.handleLogStream, "proxies": server.handleProxiesStream,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := httptest.NewServer(handler)
+			defer ts.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.AddCookie(&http.Cookie{Name: "session_token", Value: token})
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			waitForHeartbeat(t, resp.Body)
+		})
+	}
+}
+
 func TestProxiesStreamIdleTimeoutEndsConnection(t *testing.T) {
 	server, _, token := newFindingsServer(t, false)
 	server.streamHeartbeatInterval = 25 * time.Millisecond

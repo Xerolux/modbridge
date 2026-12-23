@@ -6,7 +6,7 @@ import { EVENT_SOURCE_CONFIG } from './constants';
 export function useEventSource(url, options = {}) {
   const data = ref(null);
   const error = ref(null);
-  const isConnected = ref(false);
+  const isConnected = ref(null); // null until the first open or error
   // Timestamp of the last received message; consumers use it (together with
   // isConnected) to detect stale connections and trigger a polling fallback.
   const lastMessageAt = ref(0);
@@ -39,10 +39,12 @@ export function useEventSource(url, options = {}) {
     }
   };
 
+  let attemptStarted = 0;
   const startMonitoring = () => {
     if (!livenessTimer) {
       livenessTimer = setInterval(() => {
-        if (!manualClose && !document.hidden && isConnected.value && Date.now() - lastMessageAt.value > 45000) {
+        if (!manualClose && !document.hidden && eventSource.value && Date.now() - Math.max(attemptStarted, lastMessageAt.value) > 45000) {
+          isConnected.value = false;
           connect();
         }
       }, 15000);
@@ -74,6 +76,7 @@ export function useEventSource(url, options = {}) {
   };
 
   const connect = () => {
+    attemptStarted = Date.now();
     manualClose = false;
     reconnecting = false;
     startMonitoring();
