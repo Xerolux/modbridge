@@ -36,20 +36,24 @@ jobs:
         id: release
         run: |
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-          if [[ "$TAG" == "latest" ]]; then
-            echo "ref=main" >> "$GITHUB_OUTPUT"
-            echo "version=latest" >> "$GITHUB_OUTPUT"
-            echo "mode=latest" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-(alpha|beta))?$ ]]; then
             echo "::error::Invalid release tag: $TAG"
             exit 1
           fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.draft' | grep -Fx false
+          # When CI publishes, the auto-release job of the same run created the
+          # release moments ago; give the API a moment to show it.
+          DRAFT=""
+          for attempt in 1 2 3 4 5; do
+            DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.draft' 2>/dev/null) && break
+            echo "Release $TAG is not visible yet (attempt $attempt of 5)"
+            sleep 3
+          done
+          if [[ "$DRAFT" != "false" ]]; then
+            echo "::error::$TAG is not a published GitHub release"
+            exit 1
+          fi
           echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "mode=release" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -96,16 +100,12 @@ jobs:
         env:
           IMAGE: ${{ steps.release.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          MODE: ${{ steps.release.outputs.mode }}
         run: |
-          if [[ "$MODE" == "latest" ]]; then
-            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
-            exit 0
-          fi
           docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE@$DIGEST"
           if [[ "$TAG" != *-* ]]; then
             latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
             if [[ "$latest" == "$TAG" ]]; then
-              docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+              # Both follow the newest stable release.
+              docker buildx imagetools create --tag "$IMAGE:latest" --tag "$IMAGE:main" "$IMAGE@$DIGEST"
             fi
           fi
