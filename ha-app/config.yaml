@@ -1,5 +1,5 @@
 name: ModBridge
-version: "3.0.0.18"
+version: "3.0.0.19"
 slug: modbridge
 description: Modbus TCP proxy manager with an Ingress web interface
 url: https://github.com/Xerolux/modbridge
