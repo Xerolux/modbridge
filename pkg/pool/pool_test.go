@@ -217,3 +217,38 @@ func TestPreWarmReservesCapacityBeforeDial(t *testing.T) {
 		t.Fatal("Get did not reuse the warmed session")
 	}
 }
+
+func TestGetReplacesIdleSocketAfterPeerShutdown(t *testing.T) {
+	first, peer := pipePair(t)
+	if _, ok := peekReceive(first); !ok {
+		t.Skip("socket inspection unavailable")
+	}
+	second, _ := pipePair(t)
+	dials := 0
+	p, err := NewPool(Config{InitialSize: 1, MaxSize: 1, Dialer: func(context.Context) (net.Conn, error) {
+		dials++
+		if dials == 1 {
+			return first, nil
+		}
+		return second, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := peer.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for ConnHealthy(first) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	got, err := p.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	if got.(*WrappedConn).Conn != second || dials != 2 {
+		t.Fatalf("expected one replacement dial before sending, got %d total dials", dials)
+	}
+}

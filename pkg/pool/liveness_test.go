@@ -59,7 +59,7 @@ func TestConnHealthyOnOpenConnection(t *testing.T) {
 }
 
 func TestConnHealthyOnClosedPeer(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("no socket inspection on this platform")
 	}
 

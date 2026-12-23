@@ -3,7 +3,7 @@
 // Created by Xerolux
 // https://github.com/Xerolux/modbridge
 
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package pool
 

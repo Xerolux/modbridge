@@ -65,7 +65,7 @@ func TestConnHasPendingDataSeesThroughWrappedConn(t *testing.T) {
 }
 
 func TestConnHasPendingDataLeavesFrameInQueue(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		t.Skip("only platforms that can peek report pending data without consuming it")
 	}
 

@@ -364,13 +364,11 @@ func (p *ProxyInstance) Stop() {
 
 	p.log.Info(p.ID, "Stopping proxy")
 
-	// Ensure the listener is closed first to immediately free the port
+	// Signal shutdown before waking Accept so it cannot log a spurious error.
+	p.cancel()
 	if p.listener != nil {
 		p.listener.Close()
 	}
-
-	// Then cancel the context to signal goroutines to exit
-	p.cancel()
 
 	// Actively close all accepted client connections. Goroutines parked in
 	// ReadFrame on idle connections would otherwise block wg.Wait() below
