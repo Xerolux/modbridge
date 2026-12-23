@@ -225,7 +225,8 @@ func TestGetReplacesIdleSocketAfterPeerShutdown(t *testing.T) {
 	}
 	second, _ := pipePair(t)
 	dials := 0
-	p, err := NewPool(Config{InitialSize: 1, MaxSize: 1, Dialer: func(context.Context) (net.Conn, error) {
+	discarded := 0
+	p, err := NewPool(Config{InitialSize: 1, MaxSize: 1, OnIdleDisconnect: func(time.Duration) { discarded++ }, Dialer: func(context.Context) (net.Conn, error) {
 		dials++
 		if dials == 1 {
 			return first, nil
@@ -248,6 +249,9 @@ func TestGetReplacesIdleSocketAfterPeerShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer got.Close()
+	if discarded != 1 {
+		t.Fatalf("got %d idle disconnect notifications, want 1", discarded)
+	}
 	if got.(*WrappedConn).Conn != second || dials != 2 {
 		t.Fatalf("expected one replacement dial before sending, got %d total dials", dials)
 	}

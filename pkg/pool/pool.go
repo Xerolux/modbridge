@@ -32,6 +32,8 @@ type Config struct {
 	AcquireTimeout time.Duration
 	// Dialer function
 	Dialer func(context.Context) (net.Conn, error)
+	// OnIdleDisconnect reports a dead socket detected before reuse.
+	OnIdleDisconnect func(idle time.Duration)
 }
 
 // Pool is a connection pool.
@@ -40,8 +42,9 @@ type Pool struct {
 	conns   chan *poolConn
 	factory func(context.Context) (net.Conn, error)
 
-	maxIdleTime    time.Duration
-	acquireTimeout time.Duration
+	onIdleDisconnect func(time.Duration)
+	maxIdleTime      time.Duration
+	acquireTimeout   time.Duration
 
 	slotFreed chan struct{}
 	closed    bool
@@ -73,11 +76,12 @@ func NewPool(cfg Config) (*Pool, error) {
 	}
 
 	p := &Pool{
-		conns:          make(chan *poolConn, cfg.MaxSize),
-		factory:        cfg.Dialer,
-		maxIdleTime:    cfg.MaxIdleTime,
-		acquireTimeout: cfg.AcquireTimeout,
-		maxSize:        cfg.MaxSize,
+		conns:            make(chan *poolConn, cfg.MaxSize),
+		factory:          cfg.Dialer,
+		onIdleDisconnect: cfg.OnIdleDisconnect,
+		maxIdleTime:      cfg.MaxIdleTime,
+		acquireTimeout:   cfg.AcquireTimeout,
+		maxSize:          cfg.MaxSize,
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 
@@ -116,6 +120,25 @@ func (p *Pool) releaseSlotLocked() {
 	}
 }
 
+// reusable checks a socket removed from the idle queue and releases its
+// capacity if the socket expired or the peer disconnected.
+func (p *Pool) reusable(pc *poolConn) bool {
+	idle := time.Since(pc.lastUsed)
+	if idle <= p.maxIdleTime {
+		if ConnHealthy(pc.conn) {
+			return true
+		}
+		if p.onIdleDisconnect != nil {
+			p.onIdleDisconnect(idle)
+		}
+	}
+	pc.conn.Close()
+	p.mu.Lock()
+	p.releaseSlotLocked()
+	p.mu.Unlock()
+	return false
+}
+
 // Get acquires a connection from the pool.
 func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 	p.mu.Lock()
@@ -145,22 +168,9 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 				return nil, ErrPoolClosed
 			}
 
-			if time.Since(pc.lastUsed) > p.maxIdleTime {
-				pc.conn.Close()
-				p.mu.Lock()
-				p.releaseSlotLocked()
-				p.mu.Unlock()
+			if !p.reusable(pc) {
 				continue
 			}
-
-			if !ConnHealthy(pc.conn) {
-				pc.conn.Close()
-				p.mu.Lock()
-				p.releaseSlotLocked()
-				p.mu.Unlock()
-				continue
-			}
-
 			pc.inUse = true
 			return &WrappedConn{
 				Conn: pc.conn,
@@ -221,21 +231,9 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			if !ok {
 				return nil, ErrPoolClosed
 			}
-			if time.Since(pc.lastUsed) > p.maxIdleTime {
-				pc.conn.Close()
-				p.mu.Lock()
-				p.releaseSlotLocked()
-				p.mu.Unlock()
+			if !p.reusable(pc) {
 				continue
 			}
-			if !ConnHealthy(pc.conn) {
-				pc.conn.Close()
-				p.mu.Lock()
-				p.releaseSlotLocked()
-				p.mu.Unlock()
-				continue
-			}
-
 			pc.inUse = true
 			return &WrappedConn{
 				Conn: pc.conn,

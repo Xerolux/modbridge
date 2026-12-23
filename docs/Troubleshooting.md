@@ -23,6 +23,16 @@ ping 192.168.1.100
 nc -zv 192.168.1.100 502
 ```
 
+## Intermittent 0x0B on a single-session controller
+
+A gateway exception alone cannot identify a register permission problem. Check the proxy log for the same route and time. Enable DEBUG briefly if needed. DEBUG can include raw register values, so redact frames and addresses before sharing logs.
+
+- `Discarded disconnected target socket` means the previous session was already closed when the pool tried to reuse it. The idle duration measures time since the last use. The peer may have closed earlier.
+- `Target attempt ... failed before retry` with EOF or a reset means a connection broke during forwarding. A subsequent successful read can hide this from the client.
+- `Target refused TCP connection` means a new handshake failed before any Modbus request could be sent on that connection. With `max_target_conns: 1` and retries enabled, clients share a pause before the next dial. The pause is the shortest of two seconds, half the configured connection timeout and one quarter of the request budget. It consumes existing timeout and retry budgets. `connect_delay_ms` still applies after a successful handshake.
+
+If the refusal lasts longer than the available retry window, the client can still receive `0x0B`. After a write with an uncertain outcome, check device state before deciding whether to repeat it.
+
 ## Timeouts despite a reachable device (Home Assistant, SolarEdge & co.)
 
 Typical picture in the client log: individual requests run into a timeout, then every further query fails until the client rebuilds the connection. In `pymodbus`-based integrations it looks like this:

@@ -6,6 +6,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"net"
 	"strings"
@@ -343,5 +344,50 @@ func TestForwardFailureMessage(t *testing.T) {
 	}
 	if !errors.Is(err, cause) {
 		t.Error("forward failure does not wrap its cause")
+	}
+}
+
+func TestSingleSessionRetrySurvivesBriefRefusal(t *testing.T) {
+	target := newFakeTarget(t)
+	log := logger.NewNullLogger(32)
+	log.SetLogLevel(logger.DEBUG)
+	p := NewProxyInstance("refusal", "refusal", unusedAddress(t), target.address, 0, 2, 2, 1, log, nil)
+	p.MaxTargetConns = 1
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	target.awaitAccepted(t, 1)
+	target.gone()
+	p.connPool.DrainIdle()
+
+	result := make(chan error, 1)
+	go func() {
+		req := modbus.CreateReadRequest(1, 1, modbus.FuncReadInputRegisters, 1000, 2)
+		resp, err := p.forwardRequest(req)
+		if err == nil && (len(resp) != 13 || resp[7] != modbus.FuncReadInputRegisters) {
+			err = errors.New("expected a successful FC04 reply")
+		}
+		result <- err
+	}()
+	if !waitUntil(t, func() bool {
+		return strings.Contains(joinMessages(log.GetRecent(32)), "Target refused TCP connection")
+	}) {
+		t.Fatal("missing TCP refusal diagnostics")
+	}
+	// A normal first retry after 100-150 ms would still be refused.
+	time.Sleep(300 * time.Millisecond)
+	target.returnTo(t)
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	target.awaitAccepted(t, 2)
+}
+
+func TestWaitForRedialHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := waitForRedial(ctx, time.Now().Add(time.Hour)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want cancellation", err)
 	}
 }

@@ -7,18 +7,22 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
+	"net"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
 	"modbridge/pkg/devices"
 	"modbridge/pkg/logger"
 	"modbridge/pkg/middleware"
 	"modbridge/pkg/modbus"
 	"modbridge/pkg/pool"
-	"net"
-	"sync"
-	"sync/atomic"
-	"time"
 )
 
 // ConnectionLimiter tracks system-wide connections and is injectable for tests.
@@ -254,17 +258,39 @@ func (p *ProxyInstance) Start() error {
 	}
 	p.pacer = &requestPacer{gap: p.MinRequestGap}
 
+	// A one-slot pool serializes dialers, including waiting clients and breaker probes.
+	var retryAfter time.Time
 	poolCfg := pool.Config{
 		InitialSize:    1, // Modbus targets usually accept 1-3 connections max
 		MaxSize:        maxTargetConns,
 		MaxIdleTime:    10 * time.Minute, // Optimized: Longer idle time for reusability
 		AcquireTimeout: p.ConnectionTimeout,
+		OnIdleDisconnect: func(idle time.Duration) {
+			if p.log.IsDebugEnabled() {
+				p.log.Debug(p.ID, fmt.Sprintf("Discarded disconnected target socket after %s idle", idle.Round(time.Millisecond)))
+			}
+		},
 		Dialer: func(ctx context.Context) (net.Conn, error) {
+			if maxTargetConns == 1 && !retryAfter.IsZero() {
+				if err := waitForRedial(ctx, retryAfter); err != nil {
+					return nil, err
+				}
+				retryAfter = time.Time{}
+			}
 			d := net.Dialer{
 				Timeout:   p.ConnectionTimeout,
 				KeepAlive: 30 * time.Second, // Optimized: TCP keep-alive
 			}
 			conn, err := d.DialContext(ctx, "tcp", p.TargetAddr)
+			// Avoid spending a burst of client retries during a brief refusal
+			// (#278). Reserve at least half the configured dial timeout for TCP.
+			if maxTargetConns == 1 && p.MaxRetries > 0 && connectionRefused(err) {
+				pause := min(2*time.Second, p.ConnectionTimeout/2, p.requestBudget()/4)
+				retryAfter = time.Now().Add(pause)
+				if p.log.IsDebugEnabled() {
+					p.log.Debug(p.ID, fmt.Sprintf("Target refused TCP connection; next dial in %s", pause))
+				}
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -946,6 +972,29 @@ func (p *ProxyInstance) handleSplitRead(reqFrame []byte) ([]byte, error) {
 	return respFrame, nil
 }
 
+func connectionRefused(err error) bool {
+	// Winsock returns WSAECONNREFUSED, not Go's synthetic ECONNREFUSED.
+	const wsaConnRefused = syscall.Errno(10061)
+	return errors.Is(err, syscall.ECONNREFUSED) || (runtime.GOOS == "windows" && errors.Is(err, wsaConnRefused))
+}
+
+// waitForRedial gives single-session controllers time to release the old
+// session after a refused handshake. No Modbus frame is sent or replayed here.
+func waitForRedial(ctx context.Context, retryAfter time.Time) error {
+	pause := time.Until(retryAfter)
+	if pause <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ctx.Err()
+	}
+}
+
 // retryBackoff calculates exponential backoff with jitter for retry attempts.
 func (p *ProxyInstance) retryBackoff(attempt int) time.Duration {
 	base := time.Duration(1<<min(uint(attempt-1), 10)) * 100 * time.Millisecond
@@ -1035,6 +1084,9 @@ func (p *ProxyInstance) forwardRequestBefore(req []byte, deadline time.Time) ([]
 		resp, err := p.forwardAttempt(out, clientTxID, remaining)
 		if err == nil {
 			return resp, nil
+		}
+		if attempt < p.MaxRetries && p.log.IsDebugEnabled() {
+			p.log.Debug(p.ID, fmt.Sprintf("Target attempt %d failed before retry: %v", attempts, err))
 		}
 		lastErr = err
 	}
