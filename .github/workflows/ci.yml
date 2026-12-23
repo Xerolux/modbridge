@@ -99,6 +99,30 @@ jobs:
           CGO_ENABLED: 1
         run: go vet ./...
 
+  # hassfest expects custom_components/ at the root of the workspace, so the
+  # integration is staged there for the check. The copy exists only on the
+  # runner and is never committed.
+  validate-ha-integration:
+    name: Validate Home Assistant integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The workspace is mounted into the hassfest container, so the checkout
+      # token must not be left in its .git/config.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Syntax-check the Python sources
+        run: python3 -m compileall -q ha-integration/custom_components ha-integration/scripts
+
+      - name: Stage the integration at the workspace root
+        run: |
+          cp -r ha-integration/custom_components ./custom_components
+          cp ha-integration/hacs.json ./hacs.json
+
+      - uses: home-assistant/actions/hassfest@9e9565e68f5a70d874202871f4c4064d23814235 # master, 2026-11-23
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -353,7 +377,7 @@ jobs:
     name: Auto Release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    needs: [version, quality, test, build-frontend, build-binaries, build-headless, e2e, benchmarks]
+    needs: [version, quality, validate-ha-integration, test, build-frontend, build-binaries, build-headless, e2e, benchmarks]
     timeout-minutes: 15
     permissions:
       contents: write
@@ -386,6 +410,13 @@ jobs:
           echo "$NEW_VERSION" > version.txt
           sed -i "s/^version: [^\r]*/version: \"${NEW_VERSION}\"/" ha-app/config.yaml
           sed -i "s/^ARG BUILD_VERSION=[^\r]*/ARG BUILD_VERSION=${NEW_VERSION}/" ha-app/Dockerfile
+          # The HACS integration is mirrored to Xerolux/ha-modbridge with this release.
+          MANIFEST=ha-integration/custom_components/modbridge/manifest.json
+          sed -i -E "s/\"version\": \"[^\"]+\"/\"version\": \"${NEW_VERSION}\"/" "$MANIFEST"
+          grep -q "\"version\": \"${NEW_VERSION}\"" "$MANIFEST" || {
+            echo "::error::$MANIFEST does not carry ${NEW_VERSION} after the bump"
+            exit 1
+          }
           echo "version=${NEW_VERSION}" >> $GITHUB_OUTPUT
           echo "tag=${TAG}" >> $GITHUB_OUTPUT
           echo "Releasing ${NEW_VERSION} (${TAG})"
@@ -394,7 +425,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add version.txt ha-app/config.yaml ha-app/Dockerfile
+          git add version.txt ha-app/config.yaml ha-app/Dockerfile ha-integration/custom_components/modbridge/manifest.json
           git diff --cached --quiet || git commit -m "chore: bump version to ${{ steps.bump.outputs.version }} [skip ci]"
           git tag -a "${{ steps.bump.outputs.tag }}" -m "Release ${{ steps.bump.outputs.tag }}"
           git push origin main --follow-tags
@@ -462,4 +493,17 @@ jobs:
     uses: ./.github/workflows/docker.yml
     with:
       tag: ${{ needs.auto-release.outputs.tag }}
+
+  # Same release, same minute: the integration is copied to the HACS repository
+  # and tagged there as it was released here.
+  publish-ha-integration:
+    name: Publish Home Assistant integration
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.auto-release.result == 'success'
+    needs: [auto-release]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ha-integration.yml
+    with:
+      tag: ${{ needs.auto-release.outputs.tag }}
+    secrets: inherit
 

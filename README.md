@@ -210,6 +210,10 @@ Install **ModBridge** from **Xerolux Apps** in the Home Assistant app store. Ena
 
 [Add the repository in Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FXerolux%2Fmodbridge) · [Installation guide](ha-app/DOCS.md)
 
+## Home Assistant Integration
+
+[ha-modbridge](https://github.com/Xerolux/ha-modbridge) connects Home Assistant to any running ModBridge server and shows every proxy as a device with a start/stop switch, status and statistics sensors, plus services for controlling the proxies. Install it through HACS as a custom repository. It is released together with ModBridge under the same version; its source lives in [`ha-integration/`](ha-integration/).
+
 ## 🐳 Docker Deployment
 
 Use `ghcr.io/xerolux/modbridge:latest` (or its alias `:main`) for the newest stable release, or pin an exact release version tag such as `ghcr.io/xerolux/modbridge:v3.0.0.15`. Every release publishes its image for Linux AMD64 and ARM64.

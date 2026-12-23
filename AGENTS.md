@@ -27,6 +27,8 @@ modbridge/
 ├── config.json                # Default runtime configuration
 ├── version.txt                # Current version string
 ├── .env.example               # Environment variable template
+├── ha-app/                    # Home Assistant OS add-on (config, Dockerfile, run script)
+├── ha-integration/            # Home Assistant integration (HACS): source, mirrored to Xerolux/ha-modbridge
 ├── pkg/                       # All Go packages (35+, ~26k lines)
 │   ├── api/                   # HTTP handlers, routes, middleware composition
 │   ├── manager/               # Proxy lifecycle management
@@ -294,12 +296,14 @@ Located in `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | push/PR to main | Primary: format check, vet, test, build binaries, auto-release, then the release's Docker image |
+| `ci.yml` | push/PR to main | Primary: format check, vet, test, build binaries, auto-release, then the release's Docker image and HA integration |
+| `docker.yml` | called by `ci.yml`, or by hand | Builds the image of a release tag for AMD64/ARM64 and pushes it to GHCR |
+| `ha-integration.yml` | called by `ci.yml`, or by hand | Copies `ha-integration/` of a release tag into `Xerolux/ha-modbridge` and tags and releases it there |
 | `release.yml` | tag `v*` | GitHub release with cross-platform binaries and checksums |
 | `pages.yml` | push to main | GitHub Pages docs site |
 | `wiki-sync.yml` | push to main (docs/**) | Sync docs/ to the GitHub Wiki |
 
-**Release process:** Push a tag matching `v*` → CI builds all platforms → creates GitHub release with checksums.
+**Release process:** Push to `main` → CI cuts the next version (bump, tag `v<version>`, GitHub release, Docker image). `Xerolux/ha-modbridge` is a mirror: it receives `ha-integration/` at the release tag under the same version, because HACS needs `custom_components/` in the root of its own repository. Edit the integration in `ha-integration/`, never in the mirror. The mirror is written with the repository secret `PAT_TOKEN` (a token with write access to `Xerolux/ha-modbridge`). If that job fails, the ModBridge release is already complete: renew the secret and dispatch `ha-integration.yml` with the tag.
 
 ---
 
