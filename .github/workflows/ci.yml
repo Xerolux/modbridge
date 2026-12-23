@@ -447,13 +447,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # The image of a release is built from its tag, so it can only be published
+  # once the auto-release has created that tag and its GitHub release. A tag
+  # pushed with GITHUB_TOKEN starts no workflow of its own, so the same run
+  # publishes the image: the version tag, and `latest` and `main` for the
+  # newest stable release.
   publish-docker:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [quality, test, build-frontend, e2e, benchmarks]
+    name: Publish Docker image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.auto-release.result == 'success'
+    needs: [auto-release]
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/docker.yml
     with:
-      tag: latest
+      tag: ${{ needs.auto-release.outputs.tag }}
 

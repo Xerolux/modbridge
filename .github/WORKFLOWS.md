@@ -127,6 +127,8 @@ ghcr.io/xerolux/modbridge:v3.0.0.12     # exact release version
 
 The [Docker workflow](workflows/docker.yml) builds from the release tag, refreshes the base images and smoke-tests both architectures. Prereleases and older releases get only their version tag. To publish or retry an existing release without creating a new one, run **Publish Docker image** manually and supply its GitHub release tag.
 
+After an auto-release, the same CI run publishes the new release's image: its version tag, plus `latest` and `main` when it is the newest stable release. No manual step is needed.
+
 **Architecture support**:
 - ✅ AMD64 (x86_64)
 - ✅ ARM64 (aarch64)

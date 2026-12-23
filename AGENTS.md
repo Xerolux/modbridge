@@ -294,7 +294,7 @@ Located in `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | push/PR to main | Primary: format check, vet, test, build binaries, Docker push, auto-release |
+| `ci.yml` | push/PR to main | Primary: format check, vet, test, build binaries, auto-release, then the release's Docker image |
 | `release.yml` | tag `v*` | GitHub release with cross-platform binaries and checksums |
 | `pages.yml` | push to main | GitHub Pages docs site |
 | `wiki-sync.yml` | push to main (docs/**) | Sync docs/ to the GitHub Wiki |
