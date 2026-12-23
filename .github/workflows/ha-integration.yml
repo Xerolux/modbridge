@@ -10,9 +10,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published GitHub release tag (e.g. v3.0.0.18)
+        description: Published GitHub release tag; leave empty for the newest release
         type: string
-        required: true
+        required: false
+        default: ""
+  # Once a night the newest release is mirrored again. A mirror that already
+  # carries it is left alone; one that a release could not write, for example
+  # because the token had expired, catches up.
+  schedule:
+    - cron: "37 4 * * *"
 
 # Xerolux/ha-modbridge is the repository HACS installs from, and HACS needs
 # custom_components/ in the root of its own repository. The source of the
@@ -33,29 +39,41 @@ jobs:
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ secrets.PAT_TOKEN }}
-      TAG: ${{ inputs.tag }}
       MIRROR: Xerolux/ha-modbridge
     steps:
-      - name: Validate tag
+      # Called with a tag, this only validates it. A scheduled run, or one
+      # started by hand without a tag, takes the newest release.
+      - name: Resolve the release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
+          TAG="$TAG_INPUT"
+          if [[ -z "$TAG" ]]; then
+            TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+            echo "No tag given, taking the newest release: ${TAG}"
+          fi
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
             echo "::error::Invalid release tag: $TAG"
             exit 1
           fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
 
       # GITHUB_TOKEN cannot write another repository, and a push made with it
       # would not start the validation workflow there either.
-      - name: Check that the token can write the mirror
+      - name: Check that the token is valid
         run: |
-          WRITABLE=$(gh api "repos/${MIRROR}" --jq '.permissions.push' 2>/dev/null || true)
-          if [[ "$WRITABLE" != "true" ]]; then
-            echo "::error::PAT_TOKEN cannot write to ${MIRROR}. It needs a token with contents: write on that repository."
+          if ! LOGIN=$(gh api user --jq .login 2>/dev/null); then
+            echo "::error::PAT_TOKEN is missing, expired or revoked. It needs write access to ${MIRROR}."
             exit 1
           fi
+          echo "PAT_TOKEN acts as ${LOGIN}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
           persist-credentials: false
 
       - name: Copy the integration into the mirror
@@ -68,6 +86,21 @@ jobs:
           # By checksum, not by size and time: the manifest keeps its length
           # when the build number rises, and the clone is moments old.
           rsync -arc --delete --exclude=.git/ --exclude=.github/ ha-integration/ mirror/
+
+      # The REST API reports what the account may do, not what the token may
+      # do: a read-only token passed that check and failed only at the push
+      # (v3.0.0.18). A push that is only attempted tells the truth.
+      - name: Check that the token can write the mirror
+        working-directory: mirror
+        run: |
+          # What GitHub granted the token, as far as its headers say.
+          curl --silent --show-error --dump-header - --output /dev/null \
+            --header "Authorization: Bearer ${GH_TOKEN}" https://api.github.com/user |
+            tr -d '\r' | grep -i -E '^(x-oauth-scopes|x-accepted-github-permissions):' || true
+          if ! git push --dry-run origin HEAD:main; then
+            echo "::error::PAT_TOKEN can read ${MIRROR}, but not write to it. It needs contents: write on that repository (a classic token: the repo scope)."
+            exit 1
+          fi
 
       - name: Commit and tag
         id: mirror

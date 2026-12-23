@@ -298,12 +298,12 @@ Located in `.github/workflows/`:
 |----------|---------|---------|
 | `ci.yml` | push/PR to main | Primary: format check, vet, test, build binaries, auto-release, then the release's Docker image and HA integration |
 | `docker.yml` | called by `ci.yml`, or by hand | Builds the image of a release tag for AMD64/ARM64 and pushes it to GHCR |
-| `ha-integration.yml` | called by `ci.yml`, or by hand | Copies `ha-integration/` of a release tag into `Xerolux/ha-modbridge` and tags and releases it there |
+| `ha-integration.yml` | called by `ci.yml`, nightly, or by hand | Copies `ha-integration/` of a release tag into `Xerolux/ha-modbridge` and tags and releases it there; without a tag it takes the newest release |
 | `release.yml` | tag `v*` | GitHub release with cross-platform binaries and checksums |
 | `pages.yml` | push to main | GitHub Pages docs site |
 | `wiki-sync.yml` | push to main (docs/**) | Sync docs/ to the GitHub Wiki |
 
-**Release process:** Push to `main` → CI cuts the next version (bump, tag `v<version>`, GitHub release, Docker image). `Xerolux/ha-modbridge` is a mirror: it receives `ha-integration/` at the release tag under the same version, because HACS needs `custom_components/` in the root of its own repository. Edit the integration in `ha-integration/`, never in the mirror. The mirror is written with the repository secret `PAT_TOKEN` (a token with write access to `Xerolux/ha-modbridge`). If that job fails, the ModBridge release is already complete: renew the secret and dispatch `ha-integration.yml` with the tag.
+**Release process:** Push to `main` → CI cuts the next version (bump, tag `v<version>`, GitHub release, Docker image). `Xerolux/ha-modbridge` is a mirror: it receives `ha-integration/` at the release tag under the same version, because HACS needs `custom_components/` in the root of its own repository. Edit the integration in `ha-integration/`, never in the mirror. The mirror is written with the repository secret `PAT_TOKEN`, a token with write access to `Xerolux/ha-modbridge` (classic scope `repo`, or fine-grained Contents: read and write). The REST API does not tell whether a token may write, so the job probes it with a push that is only attempted. If that job fails, the ModBridge release is already complete: renew the secret, and the next nightly run mirrors the newest release again; `ha-integration.yml` can also be started by hand.
 
 ---
 
