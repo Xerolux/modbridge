@@ -107,7 +107,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # The workspace is mounted into the hassfest container, so the checkout
+      # token must not be left in its .git/config.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Syntax-check the Python sources
         run: python3 -m compileall -q ha-integration/custom_components ha-integration/scripts

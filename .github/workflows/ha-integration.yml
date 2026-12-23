@@ -77,34 +77,53 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
           VERSION=${TAG#v}
+          PUSH=false
+          RELEASE=true
+
           # What the mirror publishes today, not the copy that was just made.
           CURRENT=$(git show HEAD:custom_components/modbridge/manifest.json | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
           # A run that had to wait behind a newer release must not roll the
-          # mirror back.
+          # mirror back, nor publish anything under the older tag.
           if [[ "$(printf '%s\n' "${VERSION}" "${CURRENT}" | sort -V | tail -n 1)" != "${VERSION}" ]]; then
             echo "::notice::${MIRROR} is already at v${CURRENT}; ${TAG} is not mirrored."
-            exit 0
+            RELEASE=false
+          else
+            git add -A
+            if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+              # A published tag is not moved.
+              if ! git diff --cached --quiet; then
+                echo "::error::refs/tags/${TAG} is already published in ${MIRROR} with different content. A published tag is not moved."
+                exit 1
+              fi
+              echo "::notice::${MIRROR} already carries ${TAG}; only a missing release is created."
+            else
+              # The mirror has no such tag: either there is something to
+              # commit, or an earlier run was interrupted after pushing main.
+              git diff --cached --quiet || git commit -m "chore(release): sync to ModBridge ${TAG}"
+              git tag "${TAG}"
+              PUSH=true
+            fi
           fi
 
-          git add -A
-          if git diff --cached --quiet; then
-            echo "::notice::${MIRROR} already carries ${TAG}."
-            exit 0
-          fi
-          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-            echo "::error::refs/tags/${TAG} is already published in ${MIRROR} with different content. A published tag is not moved."
-            exit 1
-          fi
+          # What this run still owes the mirror. The push and the release are
+          # separate steps, so that a run repeated after an interruption only
+          # does the part that is missing.
+          echo "push=${PUSH}" >> "$GITHUB_OUTPUT"
+          echo "release=${RELEASE}" >> "$GITHUB_OUTPUT"
 
-          git commit -m "chore(release): sync to ModBridge ${TAG}"
-          git tag "${TAG}"
-          echo "publish=true" >> "$GITHUB_OUTPUT"
-
-      - name: Push and release
-        if: steps.mirror.outputs.publish == 'true'
+      - name: Push
+        if: steps.mirror.outputs.push == 'true'
         working-directory: mirror
         run: |
-          git push origin HEAD:main "refs/tags/${TAG}"
-          gh release create "${TAG}" --repo "${MIRROR}" \
-            --title "ModBridge Integration ${TAG}" \
-            --notes "Released together with [ModBridge ${TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})."
+          # Both or neither: a run interrupted here must not leave main ahead of the tag.
+          git push --atomic origin HEAD:main "refs/tags/${TAG}"
+
+      - name: Release
+        if: steps.mirror.outputs.release == 'true'
+        working-directory: mirror
+        run: |
+          # --verify-tag: gh would otherwise create a missing tag on main.
+          gh release view "${TAG}" --repo "${MIRROR}" >/dev/null 2>&1 || \
+            gh release create "${TAG}" --repo "${MIRROR}" --verify-tag \
+              --title "ModBridge Integration ${TAG}" \
+              --notes "Released together with [ModBridge ${TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})."

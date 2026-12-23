@@ -303,7 +303,7 @@ Located in `.github/workflows/`:
 | `pages.yml` | push to main | GitHub Pages docs site |
 | `wiki-sync.yml` | push to main (docs/**) | Sync docs/ to the GitHub Wiki |
 
-**Release process:** Push to `main` → CI cuts the next version (bump, tag `v<version>`, GitHub release, Docker image). `Xerolux/ha-modbridge` is a mirror: it receives `ha-integration/` at the release tag under the same version, because HACS needs `custom_components/` in the root of its own repository. Edit the integration in `ha-integration/`, never in the mirror.
+**Release process:** Push to `main` → CI cuts the next version (bump, tag `v<version>`, GitHub release, Docker image). `Xerolux/ha-modbridge` is a mirror: it receives `ha-integration/` at the release tag under the same version, because HACS needs `custom_components/` in the root of its own repository. Edit the integration in `ha-integration/`, never in the mirror. The mirror is written with the repository secret `PAT_TOKEN` (a token with write access to `Xerolux/ha-modbridge`). If that job fails, the ModBridge release is already complete: renew the secret and dispatch `ha-integration.yml` with the tag.
 
 ---
 
