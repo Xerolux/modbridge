@@ -1,0 +1,18 @@
+{
+  "domain": "modbridge",
+  "name": "ModBridge",
+  "codeowners": [
+    "@Xerolux"
+  ],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/Xerolux/ha-modbridge",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/Xerolux/ha-modbridge/issues",
+  "loggers": [
+    "modbridge"
+  ],
+  "requirements": [],
+  "version": "3.0.0.16"
+}
