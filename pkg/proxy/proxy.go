@@ -752,8 +752,8 @@ func (p *ProxyInstance) allowRequest() bool {
 	return true
 }
 
-// targetReachable checks whether the target accepts a TCP connection. Nothing
-// is sent and the connection is closed at once.
+// targetReachable sends no Modbus traffic. Keep the recovered session in the
+// pool so single-session controllers need no second handshake for the request.
 func (p *ProxyInstance) targetReachable() bool {
 	timeout := p.ConnectionTimeout
 	if timeout <= 0 || timeout > probeDialTimeout {
@@ -762,7 +762,13 @@ func (p *ProxyInstance) targetReachable() bool {
 	ctx, cancel := context.WithTimeout(p.proxyContext(), timeout)
 	defer cancel()
 
-	conn, err := p.dialTarget(ctx)
+	var conn net.Conn
+	var err error
+	if p.connPool != nil {
+		conn, err = p.connPool.Get(ctx)
+	} else {
+		conn, err = p.dialTarget(ctx)
+	}
 	if err != nil {
 		p.log.Debug(p.ID, fmt.Sprintf("Circuit breaker is OPEN, target still unreachable: %v", err))
 		return false

@@ -199,6 +199,7 @@ func TestRouteRecoversWhenTargetReturns(t *testing.T) {
 	target := newFakeTarget(t)
 	proxyAddr := unusedAddress(t)
 	p := NewProxyInstance("recover-test", "recover-test", proxyAddr, target.address, 0, 1, 1, 0, logger.NewNullLogger(100), nil)
+	p.MaxTargetConns = 1
 	if err := p.Start(); err != nil {
 		t.Fatalf("start proxy: %v", err)
 	}
@@ -257,9 +258,13 @@ func TestRouteRecoversWhenTargetReturns(t *testing.T) {
 	// The target returns on the same address, seconds instead of minutes
 	// after the breaker opened.
 	target.returnTo(t)
+	before := target.accepted.Load()
 
 	if resp := request(); modbus.IsExceptionResponse(resp) {
 		t.Fatalf("request after the target returned was rejected: % X", resp)
+	}
+	if got := target.accepted.Load() - before; got != 1 {
+		t.Fatalf("recovery used %d TCP sessions, want one shared by probe and request", got)
 	}
 	if got := p.circuitBreaker.GetState(); got == StateOpen {
 		t.Fatal("breaker still open after the target answered a probe")

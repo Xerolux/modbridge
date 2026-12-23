@@ -143,3 +143,77 @@ func TestGetExhaustedPoolNoDeadlineCallerStillBounded(t *testing.T) {
 		t.Fatalf("Get returned after %v, want a failure after about %v", elapsed, acquireTimeout)
 	}
 }
+
+func TestGetWakesWhenBrokenConnectionIsDiscarded(t *testing.T) {
+	p, held := exhaustedPool(t, 5*time.Second)
+	defer held.Close()
+	result := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	go func() {
+		conn, err := p.Get(ctx)
+		if err == nil {
+			conn.Close()
+		}
+		result <- err
+	}()
+	for {
+		p.mu.Lock()
+		waiting := p.slotFreed != nil
+		p.mu.Unlock()
+		if waiting {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatal("Get never waited for capacity")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	held.(*WrappedConn).MarkBroken()
+	held.Close()
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreWarmReservesCapacityBeforeDial(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	p, err := NewPool(Config{MaxSize: 1, Dialer: func(ctx context.Context) (net.Conn, error) {
+		started <- struct{}{}
+		select {
+		case <-release:
+			return pipeDialer()(ctx)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- p.PreWarm(ctx, 1) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("prewarm did not dial")
+	}
+	if got := p.Stats().TotalConns; got != 1 {
+		t.Errorf("prewarm reserved %d slots, want 1", got)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	conn, err := p.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if len(started) != 0 {
+		t.Fatal("Get did not reuse the warmed session")
+	}
+}

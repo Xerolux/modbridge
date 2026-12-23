@@ -106,6 +106,13 @@ func TestHealthCheckerRequiresSustainedRecovery(t *testing.T) {
 		t.Errorf("onRecovery fired %d times before the success threshold, want 0", got)
 	}
 
+	hc.target = deadTarget(t)
+	hc.check()
+	hc.target = liveTarget(t)
+	hc.check()
+	if hc.IsHealthy() {
+		t.Fatal("checker counted successful probes across a failure")
+	}
 	hc.check()
 	if !hc.IsHealthy() {
 		t.Fatal("checker still unhealthy after the success threshold")

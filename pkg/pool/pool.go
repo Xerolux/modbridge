@@ -43,11 +43,12 @@ type Pool struct {
 	maxIdleTime    time.Duration
 	acquireTimeout time.Duration
 
-	closed  bool
-	size    int
-	maxSize int
-	ctx     context.Context
-	cancel  context.CancelFunc
+	slotFreed chan struct{}
+	closed    bool
+	size      int
+	maxSize   int
+	ctx       context.Context
+	cancel    context.CancelFunc
 }
 
 type poolConn struct {
@@ -84,7 +85,7 @@ func NewPool(cfg Config) (*Pool, error) {
 	// offline, and the pool's owner must still come up — a proxy that refuses
 	// to listen leaves its clients with connection-refused instead of a Modbus
 	// exception. The pool dials again on the next Get.
-	for i := 0; i < cfg.InitialSize; i++ {
+	for i := 0; i < min(cfg.InitialSize, cfg.MaxSize); i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		conn, err := p.factory(ctx)
 		cancel()
@@ -103,6 +104,16 @@ func NewPool(cfg Config) (*Pool, error) {
 	go p.cleanup()
 
 	return p, nil
+}
+
+// A discarded socket frees capacity without returning a connection to conns.
+// Wake blocked callers so one can reserve the slot. Caller holds mu.
+func (p *Pool) releaseSlotLocked() {
+	p.size--
+	if p.slotFreed != nil {
+		close(p.slotFreed)
+		p.slotFreed = nil
+	}
 }
 
 // Get acquires a connection from the pool.
@@ -137,7 +148,7 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			if time.Since(pc.lastUsed) > p.maxIdleTime {
 				pc.conn.Close()
 				p.mu.Lock()
-				p.size--
+				p.releaseSlotLocked()
 				p.mu.Unlock()
 				continue
 			}
@@ -145,7 +156,7 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			if !ConnHealthy(pc.conn) {
 				pc.conn.Close()
 				p.mu.Lock()
-				p.size--
+				p.releaseSlotLocked()
 				p.mu.Unlock()
 				continue
 			}
@@ -172,7 +183,7 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			conn, err := p.dialBounded(ctx)
 			if err != nil {
 				p.mu.Lock()
-				p.size--
+				p.releaseSlotLocked()
 				p.mu.Unlock()
 				return nil, err
 			}
@@ -189,21 +200,19 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 				pc:   pc,
 			}, nil
 		}
+		if p.slotFreed == nil {
+			p.slotFreed = make(chan struct{})
+		}
+		freed := p.slotFreed
 		p.mu.Unlock()
 
 		if timer == nil {
 			timer = time.NewTimer(p.acquireTimeout)
-		} else if !timer.Stop() {
-			// The timer fired while a stale connection arriving at the same
-			// instant was drained; re-arm it so the wait stays bounded.
-			select {
-			case <-timer.C:
-			default:
-			}
-			timer.Reset(p.acquireTimeout)
 		}
 
 		select {
+		case <-freed:
+			continue
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-timer.C:
@@ -215,14 +224,14 @@ func (p *Pool) Get(ctx context.Context) (net.Conn, error) {
 			if time.Since(pc.lastUsed) > p.maxIdleTime {
 				pc.conn.Close()
 				p.mu.Lock()
-				p.size--
+				p.releaseSlotLocked()
 				p.mu.Unlock()
 				continue
 			}
 			if !ConnHealthy(pc.conn) {
 				pc.conn.Close()
 				p.mu.Lock()
-				p.size--
+				p.releaseSlotLocked()
 				p.mu.Unlock()
 				continue
 			}
@@ -257,7 +266,7 @@ func (p *Pool) put(pc *poolConn) {
 
 	if p.closed {
 		pc.conn.Close()
-		p.size--
+		p.releaseSlotLocked()
 		return
 	}
 
@@ -270,7 +279,7 @@ func (p *Pool) put(pc *poolConn) {
 	default:
 		// Pool is full, close the connection
 		pc.conn.Close()
-		p.size--
+		p.releaseSlotLocked()
 	}
 }
 
@@ -295,7 +304,7 @@ func (p *Pool) DrainIdle() int {
 			}
 			pc.conn.Close()
 			p.mu.Lock()
-			p.size--
+			p.releaseSlotLocked()
 			p.mu.Unlock()
 			drained++
 		default:
@@ -319,6 +328,7 @@ func (p *Pool) Close() error {
 
 	for pc := range p.conns {
 		pc.conn.Close()
+		p.releaseSlotLocked()
 	}
 
 	return nil
@@ -340,49 +350,39 @@ func (p *Pool) Stats() PoolStats {
 // PreWarm creates new connections up to the specified count.
 // This is useful after a target recovers to avoid latency spikes.
 func (p *Pool) PreWarm(ctx context.Context, count int) error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		return ErrPoolClosed
-	}
-	available := p.maxSize - p.size
-	p.mu.Unlock()
-
-	if available < count {
-		count = available
-	}
-	if count <= 0 {
-		return nil
-	}
-
 	var firstErr error
 	for i := 0; i < count; i++ {
-		conn, err := p.factory(ctx)
+		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return ErrPoolClosed
+		}
+		if p.size >= p.maxSize {
+			p.mu.Unlock()
+			break
+		}
+		p.size++
+		p.mu.Unlock()
+		conn, err := p.dialBounded(ctx)
+		p.mu.Lock()
 		if err != nil {
+			p.releaseSlotLocked()
+			p.mu.Unlock()
 			if firstErr == nil {
 				firstErr = err
 			}
 			continue
 		}
-
-		p.mu.Lock()
 		if p.closed {
+			p.releaseSlotLocked()
 			p.mu.Unlock()
 			conn.Close()
 			return ErrPoolClosed
-		}
-		// Re-check capacity under the lock: concurrent Get() calls may have
-		// created connections since `available` was computed.
-		if p.size >= p.maxSize {
-			p.mu.Unlock()
-			conn.Close()
-			continue
 		}
 		pc := &poolConn{
 			conn:     conn,
 			lastUsed: time.Now(),
 		}
-		p.size++
 		// Send under the mutex: Close() also runs under it, so the channel
 		// cannot be closed between the check and the send (send-on-closed
 		// panics kill the process). The send cannot block: the buffer holds
@@ -429,7 +429,7 @@ func (p *Pool) cleanup() {
 			case pc := <-p.conns:
 				if time.Since(pc.lastUsed) > p.maxIdleTime {
 					pc.conn.Close()
-					p.size--
+					p.releaseSlotLocked()
 				} else {
 					p.conns <- pc
 				}
@@ -460,7 +460,7 @@ func (w *WrappedConn) Close() error {
 		if w.broken {
 			w.pool.mu.Lock()
 			w.pc.conn.Close()
-			w.pool.size--
+			w.pool.releaseSlotLocked()
 			w.pool.mu.Unlock()
 			return
 		}

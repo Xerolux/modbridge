@@ -145,6 +145,7 @@ func (hc *HealthChecker) check() {
 	hc.lastCheck = time.Now()
 
 	if err != nil {
+		hc.successes = 0
 		hc.consecutive++
 		hc.lastError = err.Error()
 		if hc.consecutive == 1 || hc.consecutive%5 == 0 {
