@@ -17,6 +17,7 @@ from homeassistant.exceptions import (
     ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import ModBridgeApiError, ModBridgeClient
@@ -112,12 +113,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = ModBridgeDataUpdateCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
 
+    # Proxy devices link to the server device by its registry id, so that
+    # device has to be registered before the platforms add their entities.
+    device_registry = dr.async_get(hass)
+    coordinator.server_device_id = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id, **coordinator.server_device_info()
+    ).id
+
     hass.data[DOMAIN][entry.entry_id] = {
         "client": client,
         "coordinator": coordinator,
     }
 
-    await hass.config_entries.async_forward_platform_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     _async_register_services(hass)
 

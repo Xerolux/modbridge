@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -215,7 +215,9 @@ class ModBridgeUptimeSensor(ModBridgeServerSensor):
         uptime = info.get("uptime_seconds")
         if not isinstance(uptime, (int, float)) or uptime < 0:
             return None
-        return datetime.now().replace(microsecond=0) - timedelta(seconds=int(uptime))
+        # A timestamp state has to carry a time zone.
+        started = datetime.now(UTC).replace(microsecond=0)
+        return started - timedelta(seconds=int(uptime))
 
 
 class ModBridgeMemorySensor(ModBridgeServerSensor):

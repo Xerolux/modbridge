@@ -165,6 +165,18 @@ go test -run TestFunctionName  # Single test
 - Name tests: `Test<Function><Scenario>` (e.g., `TestHashPasswordEmptyInput`)
 - Use `t.Parallel()` where safe
 
+### Home Assistant Integration Tests
+
+`ha-integration/tests/` sets the integration up on a genuine Home Assistant (the version pinned in `ha-integration/requirements_test.txt`); only the ModBridge API is faked. A syntax check cannot see a failing setup, which is how every version up to 3.0.0.19 shipped one (#290).
+
+```bash
+cd ha-integration
+python3.14 -m venv .venv && .venv/bin/pip install -r requirements_test.txt   # once
+.venv/bin/python -m pytest tests/       # the same run as the validate-ha-integration CI job
+```
+
+Home Assistant does not support Windows: there it recognizes integration code only by paths with forward slashes, and a misuse it only logs on Linux is raised instead. A green Linux run (CI, WSL) is the one that counts.
+
 ---
 
 ## Configuration

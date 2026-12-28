@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -58,7 +59,7 @@ async def async_setup_entry(
     _sync_entities()
 
 
-class ModBridgeProxySwitch(ModBridgeProxyEntity):
+class ModBridgeProxySwitch(ModBridgeProxyEntity, SwitchEntity):
     """Switch to start/stop a single ModBridge proxy."""
 
     _attr_icon = "mdi:lan"
