@@ -19,7 +19,7 @@ class ModBridgeEntity(CoordinatorEntity[ModBridgeDataUpdateCoordinator]):
     def __init__(self, coordinator: ModBridgeDataUpdateCoordinator) -> None:
         """Initialize the server entity."""
         super().__init__(coordinator)
-        self._attr_device_info = coordinator.server_device_info()
+        self._attr_device_info = DeviceInfo(**coordinator.server_device_info())
 
 
 class ModBridgeProxyEntity(CoordinatorEntity[ModBridgeDataUpdateCoordinator]):
@@ -40,7 +40,9 @@ class ModBridgeProxyEntity(CoordinatorEntity[ModBridgeDataUpdateCoordinator]):
             name=self.proxy_name or f"Proxy {proxy_id[:8]}",
             manufacturer="Xerolux",
             model="Modbus TCP Proxy",
-            via_device=(DOMAIN, coordinator.entry.entry_id),
+            # The registry id of the server device: Home Assistant 2027.8
+            # removes the (domain, identifier) tuple that linked devices before.
+            via_device_id=coordinator.server_device_id,
         )
 
     @property

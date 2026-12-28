@@ -231,19 +231,20 @@ class ModBridgeClient:
         return data if isinstance(data, dict) else {}
 
     async def async_get_version(self) -> str | None:
-        """Fetch the ModBridge server version.
+        """Fetch the ModBridge server version from the public health endpoint.
 
-        Uses /api/update/check which reports current_version. The endpoint
-        also contacts GitHub; a 502 means the check failed but the version
-        is still reported, other failures return None.
+        The update-check endpoint needs the system-restart permission and asks
+        GitHub for the newest release, so restricted accounts and servers
+        without internet access never learn the version from it. The health
+        endpoint is public, answers locally and reports the version.
         """
         try:
-            data = await self._request("GET", "/api/update/check")
+            data = await self._request("GET", "/api/health", auth=False)
         except ModBridgeError:
             # Version detection must never break the update cycle.
             return None
         if isinstance(data, dict):
-            version = data.get("current_version")
+            version = data.get("version")
             if version:
                 return str(version)
         return None

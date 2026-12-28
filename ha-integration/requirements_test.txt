@@ -1,0 +1,5 @@
+# Runtime for tests/: the integration is set up by a genuine Home Assistant.
+# Bump the pinned version to validate against a newer Home Assistant release.
+homeassistant==2026.12.3
+pytest
+pytest-asyncio

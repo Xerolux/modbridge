@@ -24,7 +24,7 @@ Home-Assistant-Integration für [ModBridge](https://github.com/Xerolux/modbridge
 
 ## 📋 Voraussetzungen
 
-- Home Assistant ≥ 2024.4
+- Home Assistant ≥ 2026.8
 - Ein erreichbarer ModBridge-Server (ab v2.0.x) mit aktivierter WebUI/API (Standard-Port `8080`)
 - ModBridge-Benutzerkonto (Standard: `admin` — das Initial-Passwort steht beim ersten ModBridge-Start in dessen Logs)
 

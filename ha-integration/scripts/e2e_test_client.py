@@ -165,7 +165,7 @@ async def main() -> None:
         assert "running_proxies" in info and "uptime_seconds" in info, info
         print("PASS: /api/system/info ->", {k: info[k] for k in ("running_proxies", "total_proxies", "uptime_seconds", "go_version")})
 
-        # 8. version endpoint (may hit GitHub)
+        # 8. version (public health endpoint)
         version = await client.async_get_version()
         print("PASS: version ->", version)
 
